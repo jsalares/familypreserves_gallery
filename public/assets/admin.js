@@ -46,7 +46,7 @@ const ui = (code) => (S.ui[code] ||= {});
 const fmtBytes = (n) => {
   if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
   if (n >= 1e6) return `${Math.round(n / 1e6)} MB`;
-  return `${Math.max(1, Math.round(n / 1e3))} KB`;
+  return n ? `${Math.max(1, Math.round(n / 1e3))} KB` : '0 KB';
 };
 const fmtDate = (d) =>
   new Date(`${d.slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
@@ -135,6 +135,7 @@ function renderOrder(o) {
         <button type="button" class="btn-plain" data-act="copy" data-code="${code}">Copy link</button>
         <button type="button" class="btn-plain" data-act="ask-code" data-code="${code}">New access code</button>
         <button type="button" class="btn-plain" data-act="welcome" data-code="${code}">Show welcome again</button>
+        ${u.up ? '' : `<button type="button" class="btn-plain" data-act="up-open" data-code="${code}">Upload folders</button>`}
       </div>
       ${u.newCode ? `<p class="new-code">New access code: <strong>${esc(u.newCode)}</strong> <button type="button" class="btn-plain" data-act="copy-code" data-code="${code}">Copy</button></p>` : ''}
       <div class="expiry">
@@ -152,6 +153,7 @@ function renderOrder(o) {
           )
           .join('')}</ul>
       </details>
+      ${renderUpload(o, u)}
       ${u.msg ? `<p class="ok" role="status">${esc(u.msg)}</p>` : ''}
       ${u.err ? `<p class="error" role="alert">${esc(u.err)}</p>` : ''}
       ${renderConfirm(o, u)}
@@ -170,7 +172,9 @@ function render() {
   $('count').textContent = `· ${d.orders.length}`;
   $('orders').innerHTML = (S.flash ? `<p class="ok flash" role="status">${esc(S.flash)}</p>` : '') + (list.length
     ? list.map(renderOrder).join('')
-    : `<p class="note">${d.orders.length ? 'No gallery matches that.' : 'No galleries yet. Upload an order with the upload tool to make one.'}</p>`);
+    : `<p class="note">${d.orders.length ? 'No gallery matches that.' : 'No galleries yet. Make one above.'}</p>`);
+  renderNew();
+  setBars();
 }
 
 const order = (code) => S.data.orders.find((o) => o.code === code);
@@ -297,6 +301,13 @@ if ($('orders')) {
         return setDate(code, addDays(from, S.data.galleryDays || 90));
       }
       case 'no-end': return setDate(code, null);
+      case 'up-open': u.up = { phase: 'pick', items: [] }; break;
+      case 'up-close': if (u.up?.phase !== 'sending' && u.up?.phase !== 'processing') u.up = null; break;
+      case 'up-again': u.up = { phase: 'pick', items: [] }; break;
+      case 'up-remove': u.up.items = u.up.items.filter((i) => i.path.split('/')[0] !== t.dataset.folder); break;
+      case 'up-start': return startUpload(code);
+      case 'new-open': S.newOpen = true; S.newResult = null; S.newErr = ''; renderNew(); document.querySelector('[data-new="code"]')?.focus(); return;
+      case 'new-close': S.newOpen = false; S.newResult = null; renderNew(); return;
       case 'welcome':
         return act(code, async () => {
           await api('POST', `/api/admin/orders/${encodeURIComponent(code)}/welcome`);
@@ -312,3 +323,284 @@ if ($('orders')) {
 function alertBackup(message) {
   S.data.backup.lastError = { message };
 }
+
+// ------------------------------------------------------------ uploading folders
+// Pick or drop album folders; each file goes to the server, which then makes
+// thumbnails and saves everything exactly like the upload tool does.
+
+const SKIP_FILE = /^(\.|thumbs\.db$|desktop\.ini$|gallery-access\.txt$)/i;
+const IMAGE = /\.(jpe?g|png|tiff?)$/i;
+const PARALLEL = 3;
+
+// A chosen folder whose own files aren't photos (only album folders inside)
+// is the order folder: its albums become the scanned folders.
+function normalize(items) {
+  const tops = new Map();
+  for (const it of items) {
+    const parts = it.path.split('/');
+    const top = parts[0];
+    if (!tops.has(top)) tops.set(top, { direct: false });
+    if (parts.length === 2 && IMAGE.test(parts[1])) tops.get(top).direct = true;
+  }
+  return items
+    .map((it) => {
+      const parts = it.path.split('/');
+      const keep = tops.get(parts[0]).direct ? parts : parts.slice(1);
+      return { file: it.file, path: keep.join('/') };
+    })
+    .filter((it) => it.path.includes('/') && !it.path.split('/').some((s) => SKIP_FILE.test(s)));
+}
+
+function addFiles(code, items) {
+  const up = (ui(code).up ||= { phase: 'pick', items: [] });
+  const seen = new Set(up.items.map((i) => i.path));
+  for (const it of normalize(items)) {
+    if (seen.has(it.path)) continue;
+    seen.add(it.path);
+    up.items.push(it);
+  }
+  up.note = items.some((i) => !i.path.includes('/')) ? 'Single files were left out. Drop or choose whole album folders.' : '';
+  render();
+}
+
+// Everything inside dropped folders (Chrome, Edge and Firefox).
+async function filesFromDrop(dataTransfer) {
+  const out = [];
+  const readAll = (reader) =>
+    new Promise((resolve, reject) => {
+      const all = [];
+      const next = () =>
+        reader.readEntries((batch) => {
+          if (!batch.length) return resolve(all);
+          all.push(...batch);
+          next();
+        }, reject);
+      next();
+    });
+  const walk = async (entry) => {
+    if (entry.isFile) {
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      out.push({ file, path: entry.fullPath.replace(/^\//, '') });
+    } else if (entry.isDirectory) {
+      for (const child of await readAll(entry.createReader())) await walk(child);
+    }
+  };
+  const entries = [...dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  for (const e of entries) await walk(e);
+  return out;
+}
+
+function folderSummary(up) {
+  const m = new Map();
+  for (const it of up.items) {
+    const name = it.path.split('/')[0];
+    const f = m.get(name) || { name, photos: 0, backs: 0, raw: 0, bytes: 0 };
+    if (/(^|\/)raw\//i.test(it.path.slice(name.length))) f.raw++;
+    else if (/_b\.[a-z]+$/i.test(it.path) && IMAGE.test(it.path)) f.backs++;
+    else if (IMAGE.test(it.path)) f.photos++;
+    f.bytes += it.file.size;
+    m.set(name, f);
+  }
+  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+}
+
+function renderUpload(o, u) {
+  const up = u.up;
+  if (!up) return '';
+  const code = esc(o.code);
+  if (up.phase === 'pick') {
+    const folders = folderSummary(up);
+    const total = up.items.reduce((n, i) => n + i.file.size, 0);
+    return `<section class="upload" aria-label="Upload folders">
+        <div class="dropzone" data-drop="${code}">
+          <p><strong>Drag album folders here</strong>, or</p>
+          <label class="btn-plain">Choose a folder<input type="file" data-pick="${code}" webkitdirectory multiple hidden></label>
+          <p class="hint">Each album folder becomes a scanned folder. Its <em>raw</em> folder and <em>_b</em> backs are handled like the upload tool. Anything already uploaded is skipped.</p>
+        </div>
+        ${up.note ? `<p class="error">${esc(up.note)}</p>` : ''}
+        ${
+          folders.length
+            ? `<ul class="up-list">${folders
+                .map(
+                  (f) => `<li><span class="name">${esc(f.name)}</span><span class="n">${plural(f.photos, 'photo', 'photos')}${f.backs ? ` · ${plural(f.backs, 'back', 'backs')}` : ''}${f.raw ? ` · ${plural(f.raw, 'raw file', 'raw files')}` : ''} · ${fmtBytes(f.bytes)}</span>
+                    <button type="button" class="btn-plain" data-act="up-remove" data-code="${code}" data-folder="${esc(f.name)}">Remove</button></li>`
+                )
+                .join('')}</ul>`
+            : ''
+        }
+        <div class="actions">
+          <button type="button" class="btn" data-act="up-start" data-code="${code}"${folders.length ? '' : ' disabled'}>${folders.length ? `Upload ${plural(folders.length, 'folder', 'folders')} (${fmtBytes(total)})` : 'Upload'}</button>
+          <button type="button" class="btn-plain" data-act="up-close" data-code="${code}">Cancel</button>
+        </div>
+      </section>`;
+  }
+  const s = up.status;
+  let line;
+  let pct = 0;
+  if (up.phase === 'sending') {
+    pct = up.totalBytes ? (up.sentBytes / up.totalBytes) * 100 : 0;
+    line = `Sending files: ${up.sent.toLocaleString()} of ${up.items.length.toLocaleString()} (${fmtBytes(up.sentBytes)} of ${fmtBytes(up.totalBytes)}). Keep this page open.`;
+  } else if (up.phase === 'processing') {
+    const p = s?.progress;
+    pct = p ? (p.done / Math.max(1, p.total)) * 100 : 0;
+    line = p
+      ? `${p.phase === 'raw' ? 'Saving raw scans' : 'Making thumbnails and saving photos'}: ${p.done.toLocaleString()} of ${p.total.toLocaleString()}. You can close this page; it carries on.`
+      : 'Getting started…';
+  } else {
+    pct = 100;
+    const r = s?.result;
+    line =
+      up.phase === 'done'
+        ? `Done. ${r ? `${plural(r.uploaded, 'photo', 'photos')} added${r.skipped ? `, ${r.skipped.toLocaleString()} already there` : ''}${r.rawUploaded || r.rawSkipped ? `; ${plural(r.rawUploaded, 'raw file', 'raw files')} added` : ''}.` : ''}`
+        : `Stopped: ${esc(up.error || s?.error || 'something went wrong')}`;
+  }
+  return `<section class="upload" aria-label="Upload progress" aria-live="polite">
+      <p class="${up.phase === 'failed' ? 'error' : ''}">${line}</p>
+      <div class="up-bar"><span data-bar="${code}" data-pct="${Math.round(pct)}"></span></div>
+      ${up.phase === 'failed' && s?.result?.failed?.length ? `<ul class="up-failed">${s.result.failed.slice(0, 10).map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+      ${up.phase === 'done' || up.phase === 'failed' ? `<div class="actions"><button type="button" class="btn-plain" data-act="up-again" data-code="${code}">Upload more folders</button><button type="button" class="btn-plain" data-act="up-close" data-code="${code}">Close</button></div>` : ''}
+    </section>`;
+}
+
+async function startUpload(code) {
+  const u = ui(code);
+  const up = u.up;
+  const path = (p) => `/api/admin/batches/${encodeURIComponent(up.batch)}${p}`;
+  try {
+    up.batch = (await api('POST', `/api/admin/orders/${encodeURIComponent(code)}/batches`)).id;
+    up.phase = 'sending';
+    up.sent = 0;
+    up.sentBytes = 0;
+    up.totalBytes = up.items.reduce((n, i) => n + i.file.size, 0);
+    render();
+    let next = 0;
+    const worker = async () => {
+      while (next < up.items.length) {
+        const it = up.items[next++];
+        for (let attempt = 1; ; attempt++) {
+          try {
+            const res = await fetch(path(`/file?path=${encodeURIComponent(it.path)}`), {
+              method: 'PUT',
+              headers: { 'content-type': 'application/octet-stream' },
+              body: it.file,
+            });
+            if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+            break;
+          } catch (err) {
+            if (attempt >= 3) throw new Error(`${it.path}: ${err.message}`);
+            await new Promise((r) => setTimeout(r, 1500 * attempt));
+          }
+        }
+        up.sent++;
+        up.sentBytes += it.file.size;
+        renderProgressOnly(code);
+      }
+    };
+    await Promise.all(Array.from({ length: PARALLEL }, worker));
+    up.status = await api('POST', path('/finish'));
+    up.phase = 'processing';
+    render();
+    while (up.phase === 'processing') {
+      await new Promise((r) => setTimeout(r, 1500));
+      up.status = await api('GET', path(''));
+      if (up.status.status === 'done' || up.status.status === 'failed') up.phase = up.status.status;
+      if (up.phase === 'processing') renderProgressOnly(code);
+    }
+    up.items = [];
+    await load();
+  } catch (err) {
+    up.phase = 'failed';
+    up.error = err.message;
+    if (up.batch) api('DELETE', path('')).catch(() => {});
+    render();
+  }
+}
+
+// Updates just the upload panel, so typing elsewhere isn't interrupted.
+function renderProgressOnly(code) {
+  const card = document.querySelector(`[data-order="${CSS.escape(code)}"] .upload`);
+  if (!card) return render();
+  const tmp = document.createElement('div');
+  tmp.innerHTML = renderUpload(order(code), ui(code));
+  card.replaceWith(tmp.firstElementChild);
+  setBars();
+}
+
+// The page's security policy blocks style attributes, so bar widths are set here.
+function setBars() {
+  for (const el of document.querySelectorAll('[data-bar]')) el.style.width = `${el.dataset.pct}%`;
+}
+
+const uploading = () => Object.values(S.ui).some((u) => u.up?.phase === 'sending');
+window.addEventListener('beforeunload', (e) => {
+  if (uploading()) e.preventDefault();
+});
+
+document.addEventListener('change', (e) => {
+  const input = e.target.closest('[data-pick]');
+  if (!input) return;
+  addFiles(input.dataset.pick, [...input.files].map((file) => ({ file, path: file.webkitRelativePath || file.name })));
+});
+document.addEventListener('dragover', (e) => {
+  const zone = e.target.closest?.('[data-drop]');
+  if (!zone) return;
+  e.preventDefault();
+  zone.classList.add('over');
+});
+document.addEventListener('dragleave', (e) => {
+  e.target.closest?.('[data-drop]')?.classList.remove('over');
+});
+document.addEventListener('drop', async (e) => {
+  const zone = e.target.closest?.('[data-drop]');
+  if (!zone) return;
+  e.preventDefault();
+  zone.classList.remove('over');
+  addFiles(zone.dataset.drop, await filesFromDrop(e.dataTransfer));
+});
+
+// ------------------------------------------------------------- new gallery
+
+function renderNew() {
+  const box = $('new-gallery');
+  if (!box) return;
+  if (S.newResult) {
+    const r = S.newResult;
+    box.innerHTML = `<div class="new-made">
+        <h2>Gallery made: ${esc(r.order.title)}</h2>
+        <p>Link: <a href="${esc(r.order.url)}" target="_blank" rel="noopener">${esc(r.order.url)}</a></p>
+        <p>Access code: <strong class="big">${esc(r.accessCode)}</strong></p>
+        <p class="hint">Write the code down or copy it now. It's only shown once (you can always make a new one). Next, press <strong>Upload folders</strong> on the gallery below.</p>
+        <div class="actions"><button type="button" class="btn-plain" data-act="new-close">Done</button></div>
+      </div>`;
+    return;
+  }
+  box.innerHTML = S.newOpen
+    ? `<form class="new-form" data-form="new">
+        <label>Order number <input data-new="code" placeholder="FP-1050" autocomplete="off" spellcheck="false" required></label>
+        <label class="grow">Gallery title <input data-new="title" placeholder="The Martin Family Collection" maxlength="120" required></label>
+        <button type="submit" class="btn">Make gallery</button>
+        <button type="button" class="btn-plain" data-act="new-close">Cancel</button>
+        ${S.newErr ? `<p class="error">${esc(S.newErr)}</p>` : ''}
+      </form>`
+    : `<button type="button" class="btn" data-act="new-open">New gallery</button>`;
+}
+
+async function createGallery() {
+  const code = document.querySelector('[data-new="code"]').value.trim();
+  const title = document.querySelector('[data-new="title"]').value.trim();
+  try {
+    const out = await api('POST', '/api/admin/orders', { code, title });
+    if (!out.created) throw new Error(`${out.order.code} already exists. Use Upload folders on it below.`);
+    S.newResult = out;
+    S.newOpen = false;
+    await load();
+  } catch (err) {
+    S.newErr = err.message;
+    renderNew();
+  }
+}
+document.addEventListener('submit', (e) => {
+  if (!e.target.matches('[data-form="new"]')) return;
+  e.preventDefault();
+  createGallery();
+});

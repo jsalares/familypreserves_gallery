@@ -6,6 +6,7 @@ import { createStorage, assertSafeKey } from './storage.js';
 import { createChangeHandler, loadOrganizing, MAX_CHANGES_PER_REQUEST, MAX_CUSTOM_FOLDERS } from './changes.js';
 import { planDownload, sendZip, closeExifTool } from './download.js';
 import { createBackups } from './backup.js';
+import { createBatches, MAX_FILE_BYTES } from './batches.js';
 import {
   generateAccessCode,
   hashAccessCode,
@@ -46,6 +47,9 @@ export function createApp(config) {
   const limiter = createLimiter();
   const applyChanges = createChangeHandler(db);
   const backups = createBackups({ db, storage });
+  // Folder uploads from the admin page run the upload tool's code against
+  // this same server, through its own admin API.
+  const batches = createBatches({ dataDir: config.dataDir, galleryUrl: `http://127.0.0.1:${config.port}`, adminToken: config.adminToken });
   const secureCookies = config.publicUrl.startsWith('https://');
   const publicDir = path.join(config.root, 'public');
 
@@ -367,6 +371,42 @@ export function createApp(config) {
     }
     setExpiry.run(v, order.id);
     res.json({ ok: true, expiresOn: v, expired: isExpired({ expires_at: v }) });
+  });
+
+  // ---- Uploading folders from the admin page (see server/batches.js)
+  admin.post('/orders/:code/batches', (req, res) => {
+    const order = findOrder(req, res);
+    if (!order) return;
+    try {
+      res.status(201).json(batches.create(order.code));
+    } catch (err) {
+      res.status(409).json({ error: err.message });
+    }
+  });
+  admin.put('/batches/:id/file', async (req, res) => {
+    if (Number(req.get('content-length') || 0) > MAX_FILE_BYTES) return res.status(413).json({ error: 'That file is too big.' });
+    try {
+      const bytes = await batches.receive(req.params.id, String(req.query.path || ''), req);
+      res.json({ ok: true, bytes });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+  admin.post('/batches/:id/finish', (req, res) => {
+    try {
+      res.json(batches.finish(req.params.id));
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+  admin.get('/batches/:id', (req, res) => {
+    const b = batches.get(req.params.id);
+    if (!b) return res.status(404).json({ error: 'That upload has expired.' });
+    res.set('Cache-Control', 'no-store').json(b);
+  });
+  admin.delete('/batches/:id', (req, res) => {
+    batches.cancel(req.params.id);
+    res.json({ ok: true });
   });
 
   // The customer sees the welcome screen again on their next visit, on any device.
