@@ -74,6 +74,15 @@ export function tagsFor(photo, { orientation } = {}) {
   return tags;
 }
 
+// The file name a photo downloads as: the customer's name for it when they
+// gave one (the back gets "_b"), otherwise the scan's own name.
+export function downloadName(photo, side = 'front') {
+  const source = side === 'back' ? photo.back : photo;
+  if (!photo.name) return safeName(source.filename);
+  const ext = path.posix.extname(source.filename).toLowerCase();
+  return safeName(`${photo.name}${side === 'back' ? '_b' : ''}`) + ext;
+}
+
 // What to put in the zip for the parts the customer ticked.
 //   parts: { raw: bool, scanned: Set<name>, custom: Set<name> }
 export function planDownload({ order, photos, rawFiles, parts }) {
@@ -95,9 +104,9 @@ export function planDownload({ order, photos, rawFiles, parts }) {
     if (parts.scanned.has(photo.folder)) dirs.push(`Enhanced/${safeName(photo.folder)}`);
     for (const f of photo.customFolders) if (parts.custom.has(f)) dirs.push(`My custom folders/${safeName(f)}`);
     if (!dirs.length) continue;
-    items.push({ photo, side: 'front', paths: dirs.map((d) => unique(`${root}/${d}/${safeName(photo.filename)}`)) });
+    items.push({ photo, side: 'front', paths: dirs.map((d) => unique(`${root}/${d}/${downloadName(photo)}`)) });
     if (photo.back) {
-      items.push({ photo, side: 'back', paths: dirs.map((d) => unique(`${root}/${d}/${safeName(photo.back.filename)}`)) });
+      items.push({ photo, side: 'back', paths: dirs.map((d) => unique(`${root}/${d}/${downloadName(photo, 'back')}`)) });
     }
   }
   if (parts.raw) {
@@ -108,6 +117,47 @@ export function planDownload({ order, photos, rawFiles, parts }) {
     }
   }
   return { root, items };
+}
+
+// Copies one side of a photo into `dir` with the customer's details and turn
+// written in. Returns the file's path.
+async function preparedFile({ storage, photo, side, dir, log }) {
+  const source = side === 'back' ? photo.back : photo;
+  const file = path.join(dir, `${crypto.randomBytes(8).toString('hex')}${path.extname(source.filename).toLowerCase()}`);
+  await pipeline(await storage.read(source.enhanced_key), fs.createWriteStream(file));
+  try {
+    const current = await tool().read(file, ['-Orientation#']);
+    const orientation = source.rotation ? orientationAfterTurn(current.Orientation, source.rotation) : undefined;
+    const tags = tagsFor(photo, { orientation });
+    if (Object.keys(tags).length) await tool().write(file, tags, { writeArgs: ['-overwrite_original', '-m'] });
+  } catch (err) {
+    // Better a photo without its details than a missing photo.
+    log(`Could not write details into ${source.filename}: ${err.message}`);
+  }
+  return file;
+}
+
+// Sends one photo (front or back) as a download, details written in.
+export async function sendPhoto({ res, storage, photo, side, log = console.error }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fpg-one-'));
+  try {
+    const file = await preparedFile({ storage, photo, side, dir, log });
+    const name = downloadName(photo, side);
+    const types = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.tif': 'image/tiff', '.tiff': 'image/tiff' };
+    res.set({
+      'Content-Type': types[path.extname(name).toLowerCase()] || 'application/octet-stream',
+      'Content-Length': String(fs.statSync(file).size),
+      'Content-Disposition': `attachment; filename="${name.replace(/[^\x20-\x7e]|"/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+      'Cache-Control': 'no-store',
+    });
+    await pipeline(fs.createReadStream(file), res);
+  } catch (err) {
+    log(`Photo download stopped: ${err.message}`);
+    if (!res.headersSent) res.status(500).json({ error: 'That photo could not be downloaded. Please try again.' });
+    else res.destroy(err);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // Streams the zip into `res`. Stops quietly if the customer cancels.
@@ -138,19 +188,7 @@ export async function sendZip({ res, storage, plan, log = console.error }) {
         await addStream(await storage.read(item.raw.key), item.path);
         continue;
       }
-      const { photo, side } = item;
-      const source = side === 'back' ? photo.back : photo;
-      const file = path.join(tmpDir, `${crypto.randomBytes(8).toString('hex')}${path.extname(source.filename).toLowerCase()}`);
-      await pipeline(await storage.read(source.enhanced_key), fs.createWriteStream(file));
-      try {
-        const current = await tool().read(file, ['-Orientation#']);
-        const orientation = source.rotation ? orientationAfterTurn(current.Orientation, source.rotation) : undefined;
-        const tags = tagsFor(photo, { orientation });
-        if (Object.keys(tags).length) await tool().write(file, tags, { writeArgs: ['-overwrite_original', '-m'] });
-      } catch (err) {
-        // Better a photo without its details than a missing photo.
-        log(`Could not write details into ${source.filename}: ${err.message}`);
-      }
+      const file = await preparedFile({ storage, photo: item.photo, side: item.side, dir: tmpDir, log });
       for (const name of item.paths) {
         if (cancelled) break;
         await addStream(fs.createReadStream(file), name);

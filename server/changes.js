@@ -11,7 +11,7 @@
 // script from filling the database; no real gallery comes near it.
 export const MAX_CUSTOM_FOLDERS = 500;
 export const MAX_CHANGES_PER_REQUEST = 200;
-const TEXT_FIELDS = { year: 20, place: 100, event: 100, caption: 1000 };
+const TEXT_FIELDS = { year: 20, place: 100, event: 100, caption: 1000, name: 100 };
 const NAME_MAX = 40;
 
 export class ChangeError extends Error {}
@@ -97,7 +97,10 @@ export function createChangeHandler(db) {
       case 'photo.field': {
         const max = TEXT_FIELDS[c.field];
         if (!max) throw new ChangeError('Unknown detail.');
-        const value = String(c.value ?? '').trim();
+        let value = String(c.value ?? '').trim();
+        // A file name: no folder separators or characters Windows refuses,
+        // and no extension (the photo keeps its own).
+        if (c.field === 'name') value = value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/\.(jpe?g|png|tiff?)$/i, '').replace(/[. ]+$/, '').trim();
         if (value.length > max) throw new ChangeError(`That ${c.field} is too long.`);
         st.field[c.field].run(value || null, needPhoto(orderId, c.photoId), orderId);
         return;

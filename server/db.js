@@ -116,6 +116,11 @@ export const MIGRATIONS = [
   `
   ALTER TABLE orders ADD COLUMN welcome_version INTEGER NOT NULL DEFAULT 1;
   `,
+  // 4: the customer can rename a photo. The name (without extension) is used
+  // in the gallery and for the downloaded files; NULL keeps the scan's name.
+  `
+  ALTER TABLE photos ADD COLUMN name TEXT;
+  `,
 ];
 
 export function openDb(dataDir) {
