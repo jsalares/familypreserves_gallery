@@ -417,3 +417,30 @@ button.side:focus-visible { outline: 3px solid var(--tan); outline-offset: -3px;
   .admin-head input { width: 100%; }
   .ord { padding: 14px; }
 }
+.new-gallery { margin: 0 0 16px; }
+.new-form, .new-made { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 16px 18px; background: var(--white); border: 1px solid var(--line); border-radius: 10px; }
+.new-made { display: block; }
+.new-made h2 { margin: 0 0 6px; font-size: 18px; color: var(--green-900); }
+.new-made p { margin: 4px 0; }
+.new-made .big { font-size: 22px; letter-spacing: 0.06em; }
+.new-form label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; font-weight: 600; }
+.new-form label.grow { flex: 1 1 240px; }
+.new-form input { min-height: 42px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; font: inherit; }
+.new-form .error { flex-basis: 100%; }
+.admin .hint { color: var(--muted); font-size: 14px; }
+.upload { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--cream); }
+.upload p { margin: 0 0 8px; }
+.dropzone { padding: 18px; border: 2px dashed var(--line-strong); border-radius: 8px; background: var(--white); text-align: center; }
+.dropzone.over { border-color: var(--green-700); background: #eef4ef; }
+.dropzone p { margin: 0 0 8px; }
+.dropzone .hint { margin: 10px 0 0; }
+.up-list { list-style: none; margin: 10px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.up-list li { display: flex; align-items: center; gap: 10px; padding: 6px 10px; background: var(--white); border-radius: 6px; }
+.up-list .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.up-list .n { color: var(--muted); font-size: 14px; white-space: nowrap; }
+.up-bar { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; margin-bottom: 8px; }
+.up-bar span { display: block; height: 100%; width: 0; background: var(--green-700); transition: width 0.3s ease; }
+.up-failed { margin: 0 0 8px; padding-left: 20px; font-size: 14px; color: var(--error); }
+@media (max-width: 600px) {
+  .up-list li { flex-wrap: wrap; }
+}

@@ -5,8 +5,11 @@
 //
 // In each album folder the photos are the enhanced versions (what the
 // customer sees). A file ending in _b is the back of the photo with the same
-// name, or the same name ending in _a. Anything in a "raw" folder is uploaded exactly as it is, only for the
-// customer to download; it is never matched, resized or shown.
+// name, or the same name ending in _a. Anything in a "raw" folder is uploaded
+// exactly as it is, only for the customer to download; it is never matched,
+// resized or shown.
+//
+// The admin page's "Upload folders" button runs this same code on the server.
 //
 //   FP-1042 Martin\Album 1\scan001.jpg        photo (front)
 //   FP-1042 Martin\Album 1\scan001_b.jpg      back of the same photo
@@ -148,7 +151,7 @@ async function put(url, body, contentType) {
 
 // ------------------------------------------------------------------ the upload
 
-export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, log = console.log }) {
+export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, log = console.log, progress = () => {} }) {
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`Folder not found: ${dir}`);
   const call = client(galleryUrl, adminToken);
   const code = String(order).trim().toUpperCase();
@@ -163,7 +166,7 @@ export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, l
   }
 
   const { photos, raws, warnings } = scanOrder(dir);
-  if (photos.length === 0) throw new Error('No photos found (looking for .jpg, .jpeg, .png, .tif, .tiff).');
+  if (photos.length === 0 && raws.length === 0) throw new Error('No photos found (looking for .jpg, .jpeg, .png, .tif, .tiff).');
   const backs = photos.filter((p) => p.back).length;
   log(`Found ${photos.length} photos${backs ? ` (${backs} with a back)` : ''} in ${new Set(photos.map((p) => p.folder)).size} folders, and ${raws.length} raw files.`);
   for (const w of warnings) log(`\n${w}`);
@@ -190,9 +193,11 @@ export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, l
         pending.push(result.record);
         if (pending.length >= BATCH) await flush();
         log(`[${++done}/${photos.length}] ${label}  ${result.didUpload ? 'uploaded' : 'already uploaded'}`);
+        progress({ phase: 'photos', done, total: photos.length });
       } catch (err) {
         stats.failed.push({ label, error: err.message });
         log(`[${++done}/${photos.length}] ${label}  FAILED: ${err.message}`);
+        progress({ phase: 'photos', done, total: photos.length });
       }
     }
   };
@@ -220,9 +225,11 @@ export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, l
         pendingRaw.push(result.record);
         if (pendingRaw.length >= BATCH) await flushRaw();
         log(`[raw ${++done}/${raws.length}] ${item.path}  ${result.didUpload ? 'uploaded' : 'already uploaded'}`);
+        progress({ phase: 'raw', done, total: raws.length });
       } catch (err) {
         stats.failed.push({ label: item.path, error: err.message });
         log(`[raw ${++done}/${raws.length}] ${item.path}  FAILED: ${err.message}`);
+        progress({ phase: 'raw', done, total: raws.length });
       }
     }
   };

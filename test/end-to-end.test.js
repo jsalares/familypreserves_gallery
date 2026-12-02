@@ -623,3 +623,54 @@ test('the admin page can show the welcome screen again', async () => {
   assert.equal((await adminCall('POST', '/api/admin/orders/FP-1042/welcome', null, bearer)).status, 200);
   assert.equal((await gallery()).order.welcomeVersion, 2);
 });
+
+test('the admin page can upload album folders a few at a time', async () => {
+  await adminCall('POST', '/api/admin/orders', { code: 'FP-8000', title: 'Admin upload' }, bearer);
+  const img = async (color) => sharp({ create: { width: 500, height: 400, channels: 3, background: color } }).jpeg().toBuffer();
+  const send = async (files) => {
+    const { status, data: batch } = await adminCall('POST', '/api/admin/orders/FP-8000/batches', null, bearer);
+    assert.equal(status, 201);
+    for (const [p, body] of files) {
+      const res = await fetch(`${base}/api/admin/batches/${batch.id}/file?path=${encodeURIComponent(p)}`, {
+        method: 'PUT',
+        headers: { ...bearer, 'content-type': 'application/octet-stream' },
+        body,
+      });
+      assert.equal(res.status, 200, p);
+    }
+    await adminCall('POST', `/api/admin/batches/${batch.id}/finish`, null, bearer);
+    for (let i = 0; i < 100; i++) {
+      const { data } = await adminCall('GET', `/api/admin/batches/${batch.id}`, null, bearer);
+      if (data.status === 'done' || data.status === 'failed') return data;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error('upload did not finish');
+  };
+
+  const first = await send([
+    ['Album 1/scan1_a.jpg', await img('#335577')],
+    ['Album 1/scan1_b.jpg', await img('#eeeeee')],
+    ['Album 1/raw/scan1.tif', Buffer.from('raw bytes')],
+  ]);
+  assert.equal(first.status, 'done', JSON.stringify(first));
+  assert.equal(first.result.uploaded, 1);
+  assert.equal(first.result.rawUploaded, 1);
+
+  // A second batch adds another album; the first stays as it was.
+  const second = await send([['Album 2/x.jpg', await img('#775533')]]);
+  assert.equal(second.status, 'done');
+  const { data } = await adminCall('GET', '/api/admin/overview', null, bearer);
+  const o = data.orders.find((x) => x.code === 'FP-8000');
+  assert.deepEqual(o.folders, [{ name: 'Album 1', photos: 1 }, { name: 'Album 2', photos: 1 }]);
+  assert.equal(o.backs, 1);
+  assert.equal(o.rawFiles, 1);
+  assert.equal(fs.readdirSync(path.join(tmp, 'data', 'staging')).length, 0, 'staged copies are removed');
+
+  const { data: batch } = await adminCall('POST', '/api/admin/orders/FP-8000/batches', null, bearer);
+  for (const bad of ['../x.jpg', 'loose.jpg', 'a/../../x.jpg']) {
+    const res = await fetch(`${base}/api/admin/batches/${batch.id}/file?path=${encodeURIComponent(bad)}`, { method: 'PUT', headers: bearer, body: 'x' });
+    assert.equal(res.status, 400, bad);
+  }
+  assert.equal((await adminCall('POST', '/api/admin/orders/FP-8000/batches', null, bearer)).status, 409, 'one upload at a time per gallery');
+  await adminCall('DELETE', `/api/admin/batches/${batch.id}`, null, bearer);
+});
