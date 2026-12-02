@@ -3,6 +3,9 @@
 //
 //   npm run upload -- "C:\Orders\FP-1042 Martin" --order FP-1042 --title "The Martin Family Collection"
 //
+// Add --no-raw to leave the raw folders out (upload them later by running it
+// again without --no-raw).
+//
 // In each album folder the photos are the enhanced versions (what the
 // customer sees). A file ending in _b is the back of the photo with the same
 // name, or the same name ending in _a. Anything in a "raw" folder is uploaded
@@ -151,7 +154,7 @@ async function put(url, body, contentType) {
 
 // ------------------------------------------------------------------ the upload
 
-export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, log = console.log, progress = () => {} }) {
+export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, log = console.log, progress = () => {}, skipRaw = false }) {
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`Folder not found: ${dir}`);
   const call = client(galleryUrl, adminToken);
   const code = String(order).trim().toUpperCase();
@@ -165,7 +168,14 @@ export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, l
     log(`\nAdding to existing gallery ${code}: ${created.order.url}\n`);
   }
 
-  const { photos, raws, warnings } = scanOrder(dir);
+  const scanned = scanOrder(dir);
+  const { photos, warnings } = scanned;
+  const raws = skipRaw ? [] : scanned.raws;
+  if (skipRaw) {
+    const i = warnings.findIndex((w) => w.startsWith('No "raw" folder'));
+    if (i >= 0) warnings.splice(i, 1);
+    if (scanned.raws.length) log(`Leaving out ${scanned.raws.length} raw files (--no-raw).`);
+  }
   if (photos.length === 0 && raws.length === 0) throw new Error('No photos found (looking for .jpg, .jpeg, .png, .tif, .tiff).');
   const backs = photos.filter((p) => p.back).length;
   log(`Found ${photos.length} photos${backs ? ` (${backs} with a back)` : ''} in ${new Set(photos.map((p) => p.folder)).size} folders, and ${raws.length} raw files.`);
@@ -328,11 +338,11 @@ async function main() {
 
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { order: { type: 'string' }, title: { type: 'string' } },
+    options: { order: { type: 'string' }, title: { type: 'string' }, 'no-raw': { type: 'boolean' } },
   });
   const dir = positionals[0];
   if (!dir || !values.order) {
-    console.error('Usage: npm run upload -- "C:\\Orders\\FP-1042 Martin" --order FP-1042 --title "The Martin Family Collection"');
+    console.error('Usage: npm run upload -- "C:\\Orders\\FP-1042 Martin" --order FP-1042 --title "The Martin Family Collection" [--no-raw]');
     process.exit(2);
   }
   const galleryUrl = process.env.GALLERY_URL || process.env.PUBLIC_URL;
@@ -341,7 +351,7 @@ async function main() {
     console.error('Set GALLERY_URL and ADMIN_TOKEN in the .env file first (see .env.example).');
     process.exit(2);
   }
-  const result = await uploadOrder({ dir: path.resolve(dir), order: values.order, title: values.title, galleryUrl, adminToken });
+  const result = await uploadOrder({ dir: path.resolve(dir), order: values.order, title: values.title, galleryUrl, adminToken, skipRaw: Boolean(values['no-raw']) });
   process.exit(result.failed.length ? 1 : 0);
 }
 

@@ -301,9 +301,10 @@ if ($('orders')) {
         return setDate(code, addDays(from, S.data.galleryDays || 90));
       }
       case 'no-end': return setDate(code, null);
-      case 'up-open': u.up = { phase: 'pick', items: [] }; break;
+      case 'up-open': u.up = { phase: 'pick', items: [], raw: true }; break;
+      case 'up-raw': u.up.raw = !u.up.raw; break;
       case 'up-close': if (u.up?.phase !== 'sending' && u.up?.phase !== 'processing') u.up = null; break;
-      case 'up-again': u.up = { phase: 'pick', items: [] }; break;
+      case 'up-again': u.up = { phase: 'pick', items: [], raw: u.up?.raw ?? true }; break;
       case 'up-remove': u.up.items = u.up.items.filter((i) => i.path.split('/')[0] !== t.dataset.folder); break;
       case 'up-start': return startUpload(code);
       case 'new-open': S.newOpen = true; S.newResult = null; S.newErr = ''; renderNew(); document.querySelector('[data-new="code"]')?.focus(); return;
@@ -352,7 +353,7 @@ function normalize(items) {
 }
 
 function addFiles(code, items) {
-  const up = (ui(code).up ||= { phase: 'pick', items: [] });
+  const up = (ui(code).up ||= { phase: 'pick', items: [], raw: true });
   const seen = new Set(up.items.map((i) => i.path));
   for (const it of normalize(items)) {
     if (seen.has(it.path)) continue;
@@ -395,7 +396,7 @@ function folderSummary(up) {
   for (const it of up.items) {
     const name = it.path.split('/')[0];
     const f = m.get(name) || { name, photos: 0, backs: 0, raw: 0, bytes: 0 };
-    if (/(^|\/)raw\//i.test(it.path.slice(name.length))) f.raw++;
+    if (isRaw(it.path)) f.raw++;
     else if (/_b\.[a-z]+$/i.test(it.path) && IMAGE.test(it.path)) f.backs++;
     else if (IMAGE.test(it.path)) f.photos++;
     f.bytes += it.file.size;
@@ -404,13 +405,18 @@ function folderSummary(up) {
   return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
 }
 
+// Files inside a folder called "raw" (below the album folder).
+const isRaw = (p) => p.split('/').slice(1, -1).some((s) => /^raw$/i.test(s));
+const toSend = (up) => (up.raw ? up.items : up.items.filter((i) => !isRaw(i.path)));
+
 function renderUpload(o, u) {
   const up = u.up;
   if (!up) return '';
   const code = esc(o.code);
   if (up.phase === 'pick') {
     const folders = folderSummary(up);
-    const total = up.items.reduce((n, i) => n + i.file.size, 0);
+    const total = toSend(up).reduce((n, i) => n + i.file.size, 0);
+    const anyRaw = folders.some((f) => f.raw);
     return `<section class="upload" aria-label="Upload folders">
         <div class="dropzone" data-drop="${code}">
           <p><strong>Drag album folders here</strong>, or</p>
@@ -426,6 +432,11 @@ function renderUpload(o, u) {
                     <button type="button" class="btn-plain" data-act="up-remove" data-code="${code}" data-folder="${esc(f.name)}">Remove</button></li>`
                 )
                 .join('')}</ul>`
+            : ''
+        }
+        ${
+          anyRaw
+            ? `<label class="check"><input type="checkbox" data-act="up-raw" data-code="${code}"${up.raw ? ' checked' : ''}> Include raw scans <span class="hint">${up.raw ? '' : '(the raw folders will be left out)'}</span></label>`
             : ''
         }
         <div class="actions">
@@ -471,6 +482,7 @@ async function startUpload(code) {
     up.phase = 'sending';
     up.sent = 0;
     up.sentBytes = 0;
+    up.items = toSend(up);
     up.totalBytes = up.items.reduce((n, i) => n + i.file.size, 0);
     render();
     let next = 0;

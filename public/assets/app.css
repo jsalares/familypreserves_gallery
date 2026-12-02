@@ -444,3 +444,5 @@ button.side:focus-visible { outline: 3px solid var(--tan); outline-offset: -3px;
 @media (max-width: 600px) {
   .up-list li { flex-wrap: wrap; }
 }
+.upload .check { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-weight: 600; cursor: pointer; }
+.upload .check input { width: 18px; height: 18px; accent-color: var(--green-700); }
