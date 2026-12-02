@@ -45,6 +45,8 @@ npm run upload -- "C:\Orders\FP-1042 Martin" --order FP-1042 --title "The Martin
 
 - The first run prints the gallery link and access code, and saves them in
   `gallery-access.txt` inside the order folder. Give these to the customer.
+- Add `--no-raw` to leave out the raw folders, for example to get the
+  gallery up quickly. Run it again later without `--no-raw` to add them.
 - If the upload stops (internet drop, PC sleeps), run the same command again.
   Anything already uploaded is skipped.
 - Added more scans later? Put them in the folder and run it again.
@@ -80,7 +82,8 @@ gallery you can:
 - **upload folders**: drag album folders onto the gallery (or press *Choose a
   folder*), a few at a time or all at once. Each album's `raw` folder and `_b`
   backs are handled exactly like the upload tool, and anything already
-  uploaded is skipped. Keep the page open while files are sending; once it
+  uploaded is skipped. Untick **Include raw scans** to leave the raw folders
+  out. Keep the page open while files are sending; once it
   says "Making thumbnails", the server carries on by itself. The server needs
   free disk space for the folders being sent (they're deleted afterwards).
   For very large orders the upload tool is still quicker;

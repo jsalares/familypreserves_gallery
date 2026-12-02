@@ -674,3 +674,18 @@ test('the admin page can upload album folders a few at a time', async () => {
   assert.equal((await adminCall('POST', '/api/admin/orders/FP-8000/batches', null, bearer)).status, 409, 'one upload at a time per gallery');
   await adminCall('DELETE', `/api/admin/batches/${batch.id}`, null, bearer);
 });
+
+test('raw scans can be left out of an upload', async () => {
+  const dir = path.join(tmp, 'FP-9000');
+  await makeImage(path.join(dir, 'Box', 'a.jpg'), 400, 300, '#445566');
+  fs.mkdirSync(path.join(dir, 'Box', 'raw'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'Box', 'raw', 'a.tif'), 'raw');
+  const lines = [];
+  const first = await uploadOrder({ dir, order: 'FP-9000', title: 'No raw', galleryUrl: base, adminToken: ADMIN_TOKEN, log: (l) => lines.push(l), skipRaw: true });
+  assert.equal(first.uploaded, 1);
+  assert.equal(first.rawUploaded, 0);
+  assert.match(lines.join('\n'), /Leaving out 1 raw files/);
+  const later = await uploadOrder({ dir, order: 'FP-9000', galleryUrl: base, adminToken: ADMIN_TOKEN, log: quiet });
+  assert.equal(later.skipped, 1);
+  assert.equal(later.rawUploaded, 1);
+});
