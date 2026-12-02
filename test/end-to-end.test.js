@@ -689,3 +689,31 @@ test('raw scans can be left out of an upload', async () => {
   assert.equal(later.skipped, 1);
   assert.equal(later.rawUploaded, 1);
 });
+
+test('customers can rename a photo and download it on its own', async () => {
+  const p = (await gallery()).photos.find((x) => x.folder === 'Album 1');
+  await send([
+    { op: 'photo.field', photoId: p.id, field: 'name', value: 'Mom/Dad at the lake.JPG' },
+    { op: 'photo.field', photoId: p.id, field: 'caption', value: 'Summer at the lake' },
+  ]);
+  const after = (await gallery()).photos.find((x) => x.id === p.id);
+  assert.equal(after.name, 'MomDad at the lake', 'no slashes or extension');
+
+  const one = await fetch(`${apiBase}/photos/${p.id}/file`, { headers: { cookie } });
+  assert.equal(one.status, 200);
+  assert.equal(one.headers.get('content-type'), 'image/jpeg');
+  assert.match(one.headers.get('content-disposition'), /filename="MomDad at the lake\.jpg"/);
+  const file = path.join(tmp, 'one.jpg');
+  fs.writeFileSync(file, Buffer.from(await one.arrayBuffer()));
+  assert.equal((await exiftool.read(file)).ImageDescription, 'Summer at the lake');
+  assert.equal((await fetch(`${apiBase}/photos/${p.id}/file`)).status, 401, 'needs the access code');
+  assert.equal((await fetch(`${apiBase}/photos/${p.id}/file?side=back`, { headers: { cookie } })).status, 404, 'no back');
+
+  const zip = await unzip(Buffer.from(await (await fetch(`${apiBase}/download?scanned=Album%201`, { headers: { cookie } })).arrayBuffer()));
+  assert.ok([...zip.keys()].some((k) => k.endsWith('/Enhanced/Album 1/MomDad at the lake.jpg')));
+
+  await send([{ op: 'photo.field', photoId: p.id, field: 'name', value: '' }]);
+  const back = await fetch(`${apiBase}/photos/${p.id}/file`, { headers: { cookie } });
+  assert.match(back.headers.get('content-disposition'), new RegExp(`filename="${p.filename}"`), 'blank goes back to the scan name');
+  await back.arrayBuffer();
+});

@@ -29,6 +29,7 @@ const ICON = {
   rotL: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4M4 9h5"/><path d="M4.6 9A8 8 0 1 1 4 13"/></svg>`,
   rotR: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 9V4M20 9h-5"/><path d="M19.4 9A8 8 0 1 0 20 13"/></svg>`,
   right: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`,
+  download: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>`,
   chevron: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`,
 };
 
@@ -664,9 +665,19 @@ function renderStage(p) {
     </span>`;
   return `<div class="stage-frame${shown.length > 1 ? ' two' : ''}${zoom ? ' zoomed' : ''}">${frame}</div>
     <div class="rotate-bar">${shown.map(turn).join('')}
+      <span class="dl-one">
+        <a class="turn" href="${fileUrl(p)}" download>${ICON.download}<span>Download ${p.back ? 'front' : 'this photo'}</span></a>
+        ${p.back ? `<a class="turn" href="${fileUrl(p, 'back')}" download>${ICON.download}<span>Download back</span></a>` : ''}
+      </span>
       ${zoom ? `<button type="button" class="pill" data-act="zoom-side" data-id="${p.id}" data-side="${zoom}">Show both sides</button>` : ''}
     </div>`;
 }
+
+// The customer's name for a photo, or the scan's own file name.
+const extOf = (f) => (/\.[^.]+$/.exec(f)?.[0] || '').toLowerCase();
+const baseName = (f) => f.replace(/\.[^.]+$/, '');
+const displayName = (p) => (p.name ? `${p.name}${extOf(p.filename)}` : p.filename);
+const fileUrl = (p, side) => `/api/g/${encodeURIComponent(slug)}/photos/${p.id}/file${side === 'back' ? '?side=back' : ''}`;
 
 function renderViewer(list) {
   let i = list.findIndex((p) => p.id === S.openId);
@@ -680,7 +691,7 @@ function renderViewer(list) {
   const removeFrom = S.view.kind === 'folder' ? S.view.name : null;
 
   return `<div class="viewer-nav">
-      <span>${esc(p.filename)} · Scanned folder: <strong>${esc(p.folder)}</strong></span>
+      <span>${esc(displayName(p))} · Scanned folder: <strong>${esc(p.folder)}</strong></span>
       <span class="arrows">${i + 1} of ${list.length}
         <button type="button" class="round" data-act="prev" aria-label="Previous photo">${ICON.left}</button>
         <button type="button" class="round primary" data-act="next" aria-label="Next photo">${ICON.right}</button>
@@ -718,6 +729,9 @@ function renderViewer(list) {
           <h3>Photo details</h3>
           <p class="note">${esc(where)}</p>
           <div class="fields">
+            <label class="field wide">File name
+              <span class="name-input"><input type="text" data-field="name" maxlength="100" placeholder="${esc(baseName(p.filename))}" value="${esc(p.name)}"><span class="ext">${esc(extOf(p.filename))}</span></span>
+            </label>
             <label class="field">Year<input type="text" data-field="year" maxlength="20" placeholder="1978 or 1970s" value="${esc(p.year)}"></label>
             <label class="field">Place<input type="text" data-field="place" maxlength="100" placeholder="The cottage" value="${esc(p.place)}"></label>
             <label class="field wide">Event<input type="text" data-field="event" maxlength="100" placeholder="Christmas morning, Dad's 40th…" value="${esc(p.event)}"></label>

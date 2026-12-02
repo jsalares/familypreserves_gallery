@@ -4,7 +4,7 @@ import express from 'express';
 import { openDb, createQueries } from './db.js';
 import { createStorage, assertSafeKey } from './storage.js';
 import { createChangeHandler, loadOrganizing, MAX_CHANGES_PER_REQUEST, MAX_CUSTOM_FOLDERS } from './changes.js';
-import { planDownload, sendZip, closeExifTool } from './download.js';
+import { planDownload, sendZip, sendPhoto, closeExifTool } from './download.js';
 import { createBackups } from './backup.js';
 import { createBatches, MAX_FILE_BYTES } from './batches.js';
 import {
@@ -568,6 +568,7 @@ export function createApp(config) {
         place: p.place || '',
         event: p.event || '',
         caption: p.caption || '',
+        name: p.name || '',
         enhance: Boolean(p.enhance),
         rotation: p.rotation,
         bytes: p.bytes + (p.back_bytes || 0),
@@ -588,6 +589,28 @@ export function createApp(config) {
     });
   });
 
+  // Photos with everything a download needs: details, folders, the back.
+  const photosForDownload = (order) => {
+    const org = loadOrganizing(db, order.id);
+    return q.photosForOrder.all(order.id).map((p) => ({
+      ...p,
+      folder: p.source_folder,
+      customFolders: org.foldersByPhoto.get(p.id) || [],
+      people: org.peopleByPhoto.get(p.id) || [],
+      back: p.back_enhanced_key ? { filename: p.back_filename, enhanced_key: p.back_enhanced_key, rotation: p.back_rotation } : null,
+    }));
+  };
+
+  // One photo on its own: ?side=back for its back.
+  app.get('/api/g/:slug/photos/:id/file', async (req, res) => {
+    const order = customerOrder(req, res);
+    if (!order) return;
+    const photo = photosForDownload(order).find((p) => p.id === Number(req.params.id));
+    const side = req.query.side === 'back' ? 'back' : 'front';
+    if (!photo || (side === 'back' && !photo.back)) return res.status(404).json({ error: 'That photo could not be found.' });
+    await sendPhoto({ res, storage, photo, side });
+  });
+
   // The zip download. ?raw=1&scanned=<folder>&custom=<folder> (repeatable)
   // picks what goes in. Built while it downloads; see server/download.js.
   app.get('/api/g/:slug/download', async (req, res) => {
@@ -595,14 +618,7 @@ export function createApp(config) {
     if (!order) return;
     const list = (v) => new Set((Array.isArray(v) ? v : v == null ? [] : [v]).map(String));
     const parts = { raw: req.query.raw === '1', scanned: list(req.query.scanned), custom: list(req.query.custom) };
-    const org = loadOrganizing(db, order.id);
-    const photos = q.photosForOrder.all(order.id).map((p) => ({
-      ...p,
-      folder: p.source_folder,
-      customFolders: org.foldersByPhoto.get(p.id) || [],
-      people: org.peopleByPhoto.get(p.id) || [],
-      back: p.back_enhanced_key ? { filename: p.back_filename, enhanced_key: p.back_enhanced_key, rotation: p.back_rotation } : null,
-    }));
+    const photos = photosForDownload(order);
     const plan = planDownload({ order, photos, rawFiles: parts.raw ? q.rawFilesForOrder.all(order.id) : [], parts });
     if (!plan.items.length) return res.status(400).json({ error: 'Choose at least one folder to download.' });
     const filename = `${plan.root}.zip`;
