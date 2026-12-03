@@ -110,6 +110,64 @@ function renderConfirm(o, u) {
     </div>`;
 }
 
+// The photos the customer marked "Restore this photo", opened from the order.
+function renderRestore(o, u) {
+  if (!o.restore) return '';
+  const r = u.restore || {};
+  const code = esc(o.code);
+  const base = `/api/admin/orders/${encodeURIComponent(o.code)}`;
+  let body = '';
+  if (r.err) body = `<p class="error" role="alert">${esc(r.err)}</p>`;
+  else if (!r.data) body = r.open ? '<p class="note">Loading…</p>' : '';
+  else {
+    const d = r.data;
+    const one = (p, side) => {
+      const src = side === 'back' ? p.back : p;
+      const label = side === 'back' ? 'Back' : p.back ? 'Front' : 'Download';
+      return `<figure>
+          <a href="${base}/photos/${p.id}/file${side === 'back' ? '?side=back' : ''}" download title="Download ${esc(src.filename)}">
+            <img src="${esc(src.thumb)}" alt="${esc(src.filename)}" loading="lazy" class="r${src.rotation || 0}"></a>
+          <figcaption>${label}</figcaption>
+        </figure>`;
+    };
+    body = `<div class="actions">
+        <a class="btn" href="${base}/restore/download" download>Download all ${plural(d.photos.length, 'photo', 'photos')} (zip)</a>
+        <span class="hint">${d.rawFiles ? `Includes ${plural(d.rawFiles, 'raw scan', 'raw scans')}.` : 'No raw scans found for these photos.'}</span>
+      </div>
+      <ul class="marked">${d.photos
+        .map(
+          (p) => `<li>
+            <div class="sides">${one(p, 'front')}${p.back ? one(p, 'back') : ''}</div>
+            <div class="info">
+              <strong>${esc(p.filename)}</strong>
+              <span>${esc(p.folder)}${p.name ? ` · customer calls it “${esc(p.name)}”` : ''}</span>
+              ${p.year || p.caption ? `<span class="cap">${esc([p.year, p.caption].filter(Boolean).join(' · '))}</span>` : ''}
+            </div>
+          </li>`
+        )
+        .join('')}</ul>`;
+  }
+  return `<details class="folders restore-list"${r.open ? ' open' : ''} data-code="${code}">
+      <summary>Marked Restore (${o.restore.toLocaleString()})</summary>
+      ${body}
+    </details>`;
+}
+
+async function openRestore(code) {
+  const u = ui(code);
+  const r = (u.restore ||= {});
+  if (r.data || r.loading) return;
+  r.loading = true;
+  r.err = '';
+  try {
+    r.data = await api('GET', `/api/admin/orders/${encodeURIComponent(code)}/restore`);
+  } catch (err) {
+    r.err = err.message;
+  }
+  r.loading = false;
+  render();
+}
+
 function renderOrder(o) {
   const u = ui(o.code);
   const st = statusOf(o);
@@ -144,6 +202,7 @@ function renderOrder(o) {
         <button type="button" class="btn-plain" data-act="add-days" data-code="${code}">+${S.data.galleryDays || 90} days</button>
         ${o.expiresOn ? `<button type="button" class="btn-plain" data-act="no-end" data-code="${code}">No end date</button>` : ''}
       </div>
+      ${renderRestore(o, u)}
       <details class="folders"${u.open ? ' open' : ''} data-code="${code}">
         <summary>Scanned folders (${o.folders.length})</summary>
         <ul>${o.folders
@@ -250,7 +309,11 @@ if ($('orders')) {
   });
 
   document.addEventListener('toggle', (e) => {
-    if (e.target.matches?.('details.folders')) ui(e.target.dataset.code).open = e.target.open;
+    if (e.target.matches?.('details.restore-list')) {
+      const u = ui(e.target.dataset.code);
+      u.restore = { ...(u.restore || {}), open: e.target.open };
+      if (e.target.open) openRestore(e.target.dataset.code);
+    } else if (e.target.matches?.('details.folders')) ui(e.target.dataset.code).open = e.target.open;
   }, true);
 
   document.addEventListener('click', async (e) => {

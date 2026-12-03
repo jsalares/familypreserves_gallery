@@ -407,6 +407,23 @@ button.side:focus-visible { outline: 3px solid var(--tan); outline-offset: -3px;
 .folders li { display: flex; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--cream); }
 .folders .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .folders .n { color: var(--muted); font-size: 14px; white-space: nowrap; }
+.restore-list summary { color: var(--brown); }
+.restore-list .actions { margin-top: 12px; align-items: center; }
+.restore-list a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.restore-list .hint { color: var(--muted); font-size: 14px; }
+.marked { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+.marked li { display: flex; gap: 12px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; min-width: 0; }
+.marked .sides { display: flex; gap: 6px; flex: none; }
+.marked figure { margin: 0; text-align: center; }
+.marked figure a { display: block; width: 84px; height: 84px; border-radius: 6px; overflow: hidden; background: var(--cream); }
+.marked img { width: 100%; height: 100%; object-fit: contain; }
+.marked img.r90 { transform: rotate(90deg); }
+.marked img.r180 { transform: rotate(180deg); }
+.marked img.r270 { transform: rotate(-90deg); }
+.marked figcaption { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.marked .info { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.marked .info span { color: var(--muted); }
+.marked .info .cap { color: var(--ink, inherit); }
 .confirm { margin-top: 12px; padding: 14px 16px; border: 2px solid var(--error); border-radius: 8px; background: #fdf6f4; }
 .confirm p { margin: 0 0 10px; }
 .confirm label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 15px; }
