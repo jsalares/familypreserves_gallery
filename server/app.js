@@ -410,6 +410,74 @@ export function createApp(config) {
   });
 
   // The customer sees the welcome screen again on their next visit, on any device.
+  // Photos the customer ticked "Restore this photo" on, with the raw scans
+  // that go with them (same album and name, in a raw folder).
+  const markedForRestore = (order) => {
+    const photos = photosForDownload(order).filter((p) => p.enhance);
+    const stem = (f) => f.replace(/\.[^.]+$/, '').toLowerCase();
+    const wanted = new Set();
+    for (const p of photos) {
+      wanted.add(`${p.folder}|${stem(p.filename)}`);
+      if (p.back) wanted.add(`${p.folder}|${stem(p.back.filename)}`);
+    }
+    const rawFiles = q.rawFilesForOrder.all(order.id).filter((r) => {
+      const parts = r.path.split('/');
+      const name = parts.pop();
+      return wanted.has(`${parts.filter((s) => !/^raw$/i.test(s)).join('/')}|${stem(name)}`);
+    });
+    return { photos, rawFiles };
+  };
+
+  admin.get('/orders/:code/restore', async (req, res) => {
+    const order = findOrder(req, res);
+    if (!order) return;
+    const { photos, rawFiles } = markedForRestore(order);
+    res.set('Cache-Control', 'no-store').json({
+      rawFiles: rawFiles.length,
+      photos: await Promise.all(
+        photos.map(async (p) => ({
+          id: p.id,
+          folder: p.folder,
+          filename: p.filename,
+          name: p.name || '',
+          caption: p.caption || '',
+          year: p.year || '',
+          rotation: p.rotation,
+          thumb: await storage.viewUrl(p.thumb_key),
+          back: p.back ? { filename: p.back.filename, rotation: p.back.rotation, thumb: await storage.viewUrl(p.back_thumb_key) } : null,
+        }))
+      ),
+    });
+  });
+
+  // All marked photos in one zip: the enhanced files (details written in,
+  // as the customer would get them) and their raw scans.
+  admin.get('/orders/:code/restore/download', async (req, res) => {
+    const order = findOrder(req, res);
+    if (!order) return;
+    const { photos, rawFiles } = markedForRestore(order);
+    if (!photos.length) return res.status(400).json({ error: 'No photos are marked Restore.' });
+    const parts = { raw: true, scanned: new Set(photos.map((p) => p.folder)), custom: new Set() };
+    const plan = planDownload({ order: { ...order, title: `${order.title} - Restore` }, photos, rawFiles, parts });
+    const filename = `${plan.root}.zip`;
+    res.set({
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${filename.replace(/[^\x20-\x7e]|"/g, '_')}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'Cache-Control': 'no-store',
+    });
+    await sendZip({ res, storage, plan });
+  });
+
+  // One marked photo on its own: ?side=back for its back.
+  admin.get('/orders/:code/photos/:id/file', async (req, res) => {
+    const order = findOrder(req, res);
+    if (!order) return;
+    const photo = photosForDownload(order).find((p) => p.id === Number(req.params.id));
+    const side = req.query.side === 'back' ? 'back' : 'front';
+    if (!photo || (side === 'back' && !photo.back)) return res.status(404).json({ error: 'That photo could not be found.' });
+    await sendPhoto({ res, storage, photo, side });
+  });
+
   admin.post('/orders/:code/welcome', (req, res) => {
     const order = findOrder(req, res);
     if (!order) return;

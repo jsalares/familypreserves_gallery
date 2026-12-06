@@ -717,3 +717,32 @@ test('customers can rename a photo and download it on its own', async () => {
   assert.match(back.headers.get('content-disposition'), new RegExp(`filename="${p.filename}"`), 'blank goes back to the scan name');
   await back.arrayBuffer();
 });
+
+test('the admin page lists photos marked Restore and downloads them with their raw scans', async () => {
+  const ids = db.prepare(`SELECT p.id, p.filename FROM photos p JOIN orders o ON o.id = p.order_id WHERE o.code = 'FP-3000' ORDER BY p.id`).all();
+  const scan1 = ids.find((p) => p.filename === 'scan1.jpg');
+  db.prepare('UPDATE photos SET enhance = (id = ?) WHERE order_id = (SELECT id FROM orders WHERE code = ?)').run(scan1.id, 'FP-3000');
+
+  assert.equal((await adminCall('GET', '/api/admin/orders/FP-3000/restore')).status, 401);
+  const { status, data } = await adminCall('GET', '/api/admin/orders/FP-3000/restore', null, bearer);
+  assert.equal(status, 200);
+  assert.deepEqual(data.photos.map((p) => [p.folder, p.filename, p.back?.filename]), [['Album 1', 'scan1.jpg', 'scan1_b.jpg']]);
+  assert.ok(data.photos[0].thumb && data.photos[0].back.thumb);
+  assert.equal(data.rawFiles, 1);
+
+  const res = await fetch(`${base}/api/admin/orders/FP-3000/restore/download`, { headers: bearer });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-disposition'), /Restore\.zip/);
+  const zip = await unzip(Buffer.from(await res.arrayBuffer()));
+  assert.deepEqual([...zip.keys()].sort(), [
+    'FP-3000 Lee - Restore/Enhanced/Album 1/scan1.jpg',
+    'FP-3000 Lee - Restore/Enhanced/Album 1/scan1_b.jpg',
+    'FP-3000 Lee - Restore/Raw scans/Album 1/scan1.tif',
+  ]);
+
+  const one = await fetch(`${base}/api/admin/orders/FP-3000/photos/${scan1.id}/file?side=back`, { headers: bearer });
+  assert.equal(one.status, 200);
+  assert.match(one.headers.get('content-disposition'), /scan1_b\.jpg/);
+  await one.arrayBuffer();
+  db.prepare("UPDATE photos SET enhance = 0 WHERE order_id = (SELECT id FROM orders WHERE code = 'FP-3000')").run();
+});
