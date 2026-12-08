@@ -244,6 +244,8 @@ button.side:focus-visible { outline: 3px solid var(--tan); outline-offset: -3px;
 .enhance .d { font-size: 14px; color: var(--muted); line-height: 1.4; }
 .enhance .c { font-size: 13px; color: var(--brown); font-weight: 700; }
 .enhance-text { display: flex; flex-direction: column; gap: 4px; }
+.restore-note { margin-top: 10px; font-size: 14px; font-weight: 600; color: var(--brown); }
+.restore-note textarea { font-weight: 400; }
 
 .filmstrip { position: relative; display: flex; gap: 8px; overflow-x: auto; padding: 6px 4px 10px; }
 .filmstrip button { flex: none; position: relative; width: 96px; aspect-ratio: 4 / 3; padding: 0; border: 0; border-radius: 3px; overflow: hidden; cursor: pointer; background: var(--line); }
@@ -423,6 +425,8 @@ button.side:focus-visible { outline: 3px solid var(--tan); outline-offset: -3px;
 .marked figcaption { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .marked .info { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
 .marked .info span { color: var(--muted); }
+.marked .info .note-restore { color: var(--brown); font-weight: 600; white-space: pre-line; }
+.marked .info .note-restore.none { font-weight: 400; font-style: italic; color: var(--muted); }
 .marked .info .cap { color: var(--ink, inherit); }
 .confirm { margin-top: 12px; padding: 14px 16px; border: 2px solid var(--error); border-radius: 8px; background: #fdf6f4; }
 .confirm p { margin: 0 0 10px; }

@@ -722,6 +722,7 @@ test('the admin page lists photos marked Restore and downloads them with their r
   const ids = db.prepare(`SELECT p.id, p.filename FROM photos p JOIN orders o ON o.id = p.order_id WHERE o.code = 'FP-3000' ORDER BY p.id`).all();
   const scan1 = ids.find((p) => p.filename === 'scan1.jpg');
   db.prepare('UPDATE photos SET enhance = (id = ?) WHERE order_id = (SELECT id FROM orders WHERE code = ?)').run(scan1.id, 'FP-3000');
+  db.prepare('UPDATE photos SET restore_note = ? WHERE id = ?').run('Tear in the top corner', scan1.id);
 
   assert.equal((await adminCall('GET', '/api/admin/orders/FP-3000/restore')).status, 401);
   const { status, data } = await adminCall('GET', '/api/admin/orders/FP-3000/restore', null, bearer);
@@ -729,6 +730,7 @@ test('the admin page lists photos marked Restore and downloads them with their r
   assert.deepEqual(data.photos.map((p) => [p.folder, p.filename, p.back?.filename]), [['Album 1', 'scan1.jpg', 'scan1_b.jpg']]);
   assert.ok(data.photos[0].thumb && data.photos[0].back.thumb);
   assert.equal(data.rawFiles, 1);
+  assert.equal(data.photos[0].restoreNote, 'Tear in the top corner');
 
   const res = await fetch(`${base}/api/admin/orders/FP-3000/restore/download`, { headers: bearer });
   assert.equal(res.status, 200);
@@ -745,4 +747,17 @@ test('the admin page lists photos marked Restore and downloads them with their r
   assert.match(one.headers.get('content-disposition'), /scan1_b\.jpg/);
   await one.arrayBuffer();
   db.prepare("UPDATE photos SET enhance = 0 WHERE order_id = (SELECT id FROM orders WHERE code = 'FP-3000')").run();
+});
+
+test('customers can say what needs restoring', async () => {
+  const p = (await gallery()).photos[0];
+  const results = (await send([
+    { op: 'photo.enhance', photoId: p.id, on: true },
+    { op: 'photo.field', photoId: p.id, field: 'restore_note', value: '  Faded colours, crease down the middle ' },
+  ]).then((r) => r.json())).results;
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results));
+  assert.equal((await gallery()).photos.find((x) => x.id === p.id).restore_note, 'Faded colours, crease down the middle');
+  const tooLong = (await send([{ op: 'photo.field', photoId: p.id, field: 'restore_note', value: 'x'.repeat(501) }]).then((r) => r.json())).results;
+  assert.equal(tooLong[0].ok, false);
+  await send([{ op: 'photo.enhance', photoId: p.id, on: false }, { op: 'photo.field', photoId: p.id, field: 'restore_note', value: '' }]);
 });

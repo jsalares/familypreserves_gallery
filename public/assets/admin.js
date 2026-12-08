@@ -141,6 +141,7 @@ function renderRestore(o, u) {
             <div class="info">
               <strong>${esc(p.filename)}</strong>
               <span>${esc(p.folder)}${p.name ? ` · customer calls it “${esc(p.name)}”` : ''}</span>
+              ${p.restoreNote ? `<span class="note-restore">Restore: ${esc(p.restoreNote)}</span>` : '<span class="note-restore none">No restore note</span>'}
               ${p.year || p.caption ? `<span class="cap">${esc([p.year, p.caption].filter(Boolean).join(' · '))}</span>` : ''}
             </div>
           </li>`
