@@ -760,6 +760,7 @@ function renderViewer(list) {
             <span class="c">${plural(enhancedCount, 'photo', 'photos')} marked for restoration so far</span>
           </span>
         </button>
+        ${p.enhance ? `<label class="field restore-note">What needs restoring?<textarea data-field="restore_note" rows="3" maxlength="500" placeholder="The tear in the top corner, the faded colours, the stain on Grandma's dress…">${esc(p.restore_note)}</textarea></label>` : ''}
       </aside>
     </div>
     <nav class="filmstrip" aria-label="Photos in this view">

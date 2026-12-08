@@ -121,6 +121,10 @@ export const MIGRATIONS = [
   `
   ALTER TABLE photos ADD COLUMN name TEXT;
   `,
+  // 5: what the customer wants restored on a photo they marked Restore.
+  `
+  ALTER TABLE photos ADD COLUMN restore_note TEXT;
+  `,
 ];
 
 export function openDb(dataDir) {

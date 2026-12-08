@@ -11,7 +11,7 @@
 // script from filling the database; no real gallery comes near it.
 export const MAX_CUSTOM_FOLDERS = 500;
 export const MAX_CHANGES_PER_REQUEST = 200;
-const TEXT_FIELDS = { year: 20, place: 100, event: 100, caption: 1000, name: 100 };
+const TEXT_FIELDS = { year: 20, place: 100, event: 100, caption: 1000, name: 100, restore_note: 500 };
 const NAME_MAX = 40;
 
 export class ChangeError extends Error {}
