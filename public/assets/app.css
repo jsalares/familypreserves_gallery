@@ -284,6 +284,12 @@ button.side:focus-visible { outline: 3px solid var(--tan); outline-offset: -3px;
 .download .row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
 .download .total { font-weight: 700; color: var(--green-900); }
 .download .note { margin: 0; font-size: 14px; color: var(--muted); }
+.download .parts { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border-radius: 6px; background: var(--cream); border: 1px solid var(--line-strong); }
+.download .parts p { margin: 0; }
+.download .parts ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.download .parts li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.download .parts .btn { display: inline-flex; align-items: center; gap: 8px; min-width: 190px; }
+.download .parts .size { color: var(--muted); font-size: 14px; }
 .download .started { margin: 0; padding: 12px 14px; border-radius: 6px; background: var(--cream); border: 1px solid var(--line-strong); }
 @media (max-width: 700px) {
   .btn-download[aria-expanded="false"] span { display: none; }

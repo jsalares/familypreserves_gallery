@@ -14,7 +14,8 @@ import { uploadOrder, findPhotos, scanOrder } from '../uploader/upload.js';
 import Database from 'better-sqlite3';
 import yauzl from 'yauzl';
 import { exiftool } from 'exiftool-vendored';
-import { orientationAfterTurn, tagsFor, safeName } from '../server/download.js';
+import { Readable, PassThrough } from 'node:stream';
+import { orientationAfterTurn, tagsFor, safeName, splitPlan, sendZip } from '../server/download.js';
 import { openDb, MIGRATIONS } from '../server/db.js';
 import { todayLocal, addDays, isExpired } from '../server/app.js';
 import { KEEP_BACKUPS } from '../server/backup.js';
@@ -440,6 +441,15 @@ test('the zip download has enhanced photos with details, copies, and untouched r
   fs.writeFileSync(out, files.get('FP-3000 Lee/Enhanced/Album 1/scan2.jpg'));
   assert.equal((await exiftool.read(out, ['-n'])).Orientation, undefined);
 
+  // Small orders come as one part, and asking for that part gives the same zip.
+  const q = 'raw=1&scanned=Album%201&custom=Christmas';
+  assert.deepEqual((await (await fetch(`${base}/api/g/${slug}/download/parts?${q}`, { headers: { cookie: ck } })).json()).parts.map((p) => p.number), [1]);
+  const one = await fetch(`${base}/api/g/${slug}/download?${q}&part=1`, { headers: { cookie: ck } });
+  assert.match(one.headers.get('content-disposition'), /FP-3000%20Lee\.zip/);
+  assert.deepEqual([...(await unzip(Buffer.from(await one.arrayBuffer()))).keys()].sort(), names);
+  assert.equal((await fetch(`${base}/api/g/${slug}/download?${q}&part=2`, { headers: { cookie: ck } })).status, 404);
+  assert.equal((await fetch(`${base}/api/g/${slug}/download/parts?${q}`)).status, 401, 'parts need the access code too');
+
   // Only the raw scans.
   const rawOnly = await unzip(Buffer.from(await (await fetch(`${base}/api/g/${slug}/download?raw=1`, { headers: { cookie: ck } })).arrayBuffer()));
   assert.equal([...rawOnly.keys()].every((n) => n.startsWith('FP-3000 Lee/Raw scans/')), true);
@@ -454,6 +464,55 @@ test('download helpers: turns, tags and safe names', () => {
   assert.deepEqual(tags, {}, 'no exact year, nothing to write');
   assert.equal(tagsFor({ year: 'Summer 1985', caption: '', place: '', event: '', people: [], customFolders: [] })['XMP-photoshop:DateCreated'], '1985');
   assert.equal(safeName('Mom & Dad: 1980/81?'), 'Mom & Dad_ 1980_81_');
+});
+
+test('big downloads split into parts, keeping each photo with its back and copies', () => {
+  const photo = (id, bytes, back) => ({ id, bytes, back: back ? { bytes: back } : null });
+  const a = photo(1, 600, 100);
+  const b = photo(2, 500);
+  const c = photo(3, 300, 300);
+  const plan = {
+    items: [
+      { photo: a, side: 'front', paths: ['x/1', 'y/1'] }, // 1200
+      { photo: a, side: 'back', paths: ['x/1b', 'y/1b'] }, // 200, rides with its front
+      { photo: b, side: 'front', paths: ['x/2'] }, // 500
+      { photo: c, side: 'front', paths: ['x/3'] }, // 300
+      { photo: c, side: 'back', paths: ['x/3b'] }, // 300
+      { raw: { bytes: 5000 }, path: 'r/big.tif' }, // bigger than a part on its own
+      { raw: { bytes: 10 }, path: 'r/small.tif' },
+    ],
+  };
+  const parts = splitPlan(plan, 1000);
+  // Photo 3's back goes over 1000 but stays with its front.
+  assert.deepEqual(parts.map((p) => p.bytes), [1400, 1100, 5000, 10]);
+  assert.deepEqual(parts.map((p) => p.files), [4, 3, 1, 1]);
+  assert.deepEqual(parts.map((p) => `${p.number}/${p.of}`), ['1/4', '2/4', '3/4', '4/4']);
+  assert.deepEqual(parts[1].items.map((i) => i.side), ['front', 'front', 'back']);
+  assert.equal(splitPlan(plan).length, 1, 'everything fits in one 2 GB part');
+});
+
+test('a zip download tries again when storage fails to read a file', async () => {
+  let failures = 0;
+  const storage = {
+    async read(key) {
+      if (key === 'flaky' && failures++ < 2) {
+        const s = new PassThrough();
+        setImmediate(() => s.destroy(new Error('socket hang up')));
+        return s;
+      }
+      return Readable.from([Buffer.from(`bytes of ${key}`)]);
+    },
+  };
+  const out = new PassThrough();
+  const chunks = [];
+  out.on('data', (c) => chunks.push(c));
+  const logs = [];
+  const plan = { items: [{ raw: { key: 'flaky' }, path: 'r/a.tif' }, { raw: { key: 'fine' }, path: 'r/b.tif' }] };
+  await sendZip({ res: out, storage, plan, log: (m) => logs.push(m) });
+  const files = await unzip(Buffer.concat(chunks));
+  assert.equal(files.get('r/a.tif').toString(), 'bytes of flaky');
+  assert.equal(files.get('r/b.tif').toString(), 'bytes of fine');
+  assert.equal(logs.filter((l) => /trying again/.test(l)).length, 2);
 });
 
 test('raw file paths cannot climb out of the order', async () => {
