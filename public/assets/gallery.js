@@ -783,6 +783,8 @@ function openDownload() {
     custom: new Set(S.custom),
     raw: S.raw.files > 0,
     started: false,
+    parts: null, // [{ number, files, bytes, started }] once a big download is split
+    qs: '',
   };
 }
 
@@ -824,7 +826,7 @@ function renderDownload() {
   const t = downloadTotals();
   return `<section class="download" aria-labelledby="dl-title">
       <h2 id="dl-title" class="serif">Download your photos</h2>
-      <p class="lead">Choose what to include. Everything comes in one zip file. The year, place, event, people and caption you added are written into each enhanced photo, so other photo apps can show and search them.</p>
+      <p class="lead">Choose what to include. It comes as a zip file, or as a few zip files of about 2 GB each for a big download. The year, place, event, people and caption you added are written into each enhanced photo, so other photo apps can show and search them.</p>
       <fieldset><legend>Enhanced photos, by scanned folder</legend><div class="boxes">${scanned}</div></fieldset>
       ${custom ? `<fieldset><legend>Your custom folders</legend><div class="boxes">${custom}</div></fieldset>` : ''}
       ${
@@ -836,12 +838,48 @@ function renderDownload() {
         <button type="button" class="btn" data-act="dl-start" ${t.any ? '' : 'disabled'}>Download zip</button>
         <span class="total">${t.any ? `About ${fmtBytes(t.bytes)}` : 'Choose at least one folder'}</span>
       </div>
+      ${d.parts ? renderParts(d) : ''}
       ${
-        d.started
+        d.parts
+          ? ''
+          : d.started
           ? '<p class="started" role="status">Your download has started. Your browser shows its progress. A large download can take a while, so keep this window open until it finishes.</p>'
           : '<p class="note">Large downloads are best on a computer with a good internet connection.</p>'
       }
     </section>`;
+}
+
+// Big downloads come in parts of about 2 GB, one button each, so a dropped
+// connection only costs one part and every zip opens on a Mac too.
+function renderParts(d) {
+  const all = d.parts.length;
+  const buttons = d.parts
+    .map(
+      (p) => `<li><button type="button" class="btn ${p.started ? 'btn-outline' : ''}" data-act="dl-part" data-part="${p.number}">
+          ${p.started ? ICON.check(12) : ICON.download}<span>${p.started ? 'Started: ' : ''}Part ${p.number} of ${all}</span></button>
+          <span class="size">${plural(p.files, 'file', 'files')} · ${fmtBytes(p.bytes)}</span></li>`
+    )
+    .join('');
+  return `<div class="parts" role="status">
+      <p>This download is big, so it comes in <strong>${all} parts</strong>. Download them one at a time: when one finishes, start the next. If one stops partway, just press its button again. You won't have to start over.</p>
+      <ol>${buttons}</ol>
+      <p class="note">Each part opens to its own folder with the same layout inside. Together they hold everything you chose.</p>
+    </div>`;
+}
+
+function clickDownload(href) {
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = '';
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+function downloadPart(number) {
+  const part = S.dl.parts.find((p) => p.number === number);
+  part.started = true;
+  clickDownload(`${api('/download')}?${S.dl.qs}&part=${number}`);
 }
 
 async function startDownload() {
@@ -856,13 +894,21 @@ async function startDownload() {
   if (S.dl.raw) qs.append('raw', '1');
   for (const n of S.dl.scanned) qs.append('scanned', n);
   for (const n of S.dl.custom) qs.append('custom', n);
-  const a = document.createElement('a');
-  a.href = `${api('/download')}?${qs}`;
-  a.download = '';
-  document.body.append(a);
-  a.click();
-  a.remove();
-  S.dl.started = true;
+  S.dl.qs = qs.toString();
+  let parts = [];
+  try {
+    const res = await fetch(`${api('/download/parts')}?${qs}`);
+    if (res.ok) parts = (await res.json()).parts;
+  } catch {
+    // Offline or the server is busy: fall back to the single zip below.
+  }
+  if (parts.length > 1) {
+    S.dl.parts = parts.map((p) => ({ ...p, started: false }));
+    downloadPart(1);
+  } else {
+    clickDownload(`${api('/download')}?${qs}`);
+    S.dl.started = true;
+  }
   render();
 }
 
@@ -1080,9 +1126,12 @@ document.addEventListener('click', (e) => {
         if (set.has(name)) set.delete(name);
         else set.add(name);
       }
+      S.dl.parts = null; // the parts no longer match what's ticked
+      S.dl.started = false;
       break;
     }
     case 'dl-start': startDownload(); return;
+    case 'dl-part': downloadPart(Number(t.dataset.part)); break;
     case 'welcome-start': closeWelcome(); window.scrollTo({ top: 0 }); break;
     case 'welcome-download': closeWelcome(); openDownload(); window.scrollTo({ top: 0 }); break;
     case 'show-welcome': setHelp(false); S.dl = null; S.welcome = true; window.scrollTo({ top: 0 }); break;

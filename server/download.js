@@ -119,12 +119,60 @@ export function planDownload({ order, photos, rawFiles, parts }) {
   return { root, items };
 }
 
+// How many bytes an item adds to the zip (before details are written in,
+// which adds only a little).
+export function itemBytes(item) {
+  if (item.raw) return item.raw.bytes || 0;
+  const bytes = item.side === 'back' ? item.photo.back?.bytes : item.photo.bytes;
+  return (bytes || 0) * item.paths.length;
+}
+
+// Big downloads come in parts of about `maxBytes` each, so a dropped
+// connection only costs one part, not the whole order, and every part stays
+// under the 4 GB that some unzip tools (the Mac's built-in one) can't handle.
+// A photo's front, back and copies stay in the same part. Parts follow the
+// plan's order, so the same choices always give the same parts.
+export const PART_BYTES = 2 * 1024 ** 3;
+export function splitPlan(plan, maxBytes = PART_BYTES) {
+  const parts = [];
+  let current = null;
+  for (let i = 0; i < plan.items.length; i++) {
+    const item = plan.items[i];
+    // A back always rides with the front before it.
+    const joinsFront = item.side === 'back' && plan.items[i - 1]?.photo === item.photo;
+    const size = itemBytes(item);
+    if (!current || (!joinsFront && current.bytes > 0 && current.bytes + size > maxBytes)) {
+      current = { items: [], bytes: 0, files: 0 };
+      parts.push(current);
+    }
+    current.items.push(item);
+    current.bytes += size;
+    current.files += item.raw ? 1 : item.paths.length;
+  }
+  return parts.map((p, i) => ({ ...p, number: i + 1, of: parts.length }));
+}
+
+// Copies a stored file to disk, trying again if storage hiccups, so one
+// failed read doesn't end a download that has been running for an hour.
+async function fetchToFile(storage, key, file, { tries = 4, log = console.error } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await pipeline(await storage.read(key), fs.createWriteStream(file));
+      return file;
+    } catch (err) {
+      if (attempt >= tries) throw err;
+      log(`Reading ${key} failed (${err.message}); trying again (${attempt + 1} of ${tries}).`);
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
+    }
+  }
+}
+
 // Copies one side of a photo into `dir` with the customer's details and turn
 // written in. Returns the file's path.
 async function preparedFile({ storage, photo, side, dir, log }) {
   const source = side === 'back' ? photo.back : photo;
   const file = path.join(dir, `${crypto.randomBytes(8).toString('hex')}${path.extname(source.filename).toLowerCase()}`);
-  await pipeline(await storage.read(source.enhanced_key), fs.createWriteStream(file));
+  await fetchToFile(storage, source.enhanced_key, file, { log });
   try {
     const current = await tool().read(file, ['-Orientation#']);
     const orientation = source.rotation ? orientationAfterTurn(current.Orientation, source.rotation) : undefined;
@@ -185,7 +233,13 @@ export async function sendZip({ res, storage, plan, log = console.error }) {
     for (const item of plan.items) {
       if (cancelled) break;
       if (item.raw) {
-        await addStream(await storage.read(item.raw.key), item.path);
+        // Fetched to disk first (with retries) rather than streamed straight
+        // from storage: a slow download would otherwise hold the storage
+        // connection open and idle until it gets dropped.
+        const file = path.join(tmpDir, crypto.randomBytes(8).toString('hex'));
+        await fetchToFile(storage, item.raw.key, file, { log });
+        if (!cancelled) await addStream(fs.createReadStream(file), item.path);
+        fs.rmSync(file, { force: true });
         continue;
       }
       const file = await preparedFile({ storage, photo: item.photo, side: item.side, dir: tmpDir, log });

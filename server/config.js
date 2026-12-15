@@ -28,6 +28,8 @@ export function loadConfig(overrides = {}) {
     storage,
     // How long a new gallery stays open, in days (0 = no end date).
     galleryDays: env.GALLERY_DAYS === undefined || env.GALLERY_DAYS === '' ? 90 : Math.max(0, Number(env.GALLERY_DAYS) || 0),
+    // Big zip downloads come in parts of about this many MB (see splitPlan).
+    zipPartBytes: Math.max(1, Number(env.ZIP_PART_MB) || 2048) * 1024 * 1024,
     r2: storage === 'r2'
       ? {
           accountId: env.R2_ACCOUNT_ID || required('R2_ACCOUNT_ID'),

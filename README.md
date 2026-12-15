@@ -146,5 +146,9 @@ the upload tool, and sign in as a customer.
    ExifTool (year as the date taken, caption, place, event, people, folder
    names as tags) and their turn applied; raw scans are never touched.
    ExifTool comes with `npm install`; nothing extra to install on the server.
+   Downloads over about 2 GB (`ZIP_PART_MB`) come as numbered parts, one
+   button each, so a dropped connection only costs one part and every zip
+   stays under the 4 GB that the Mac's built-in unzip can't open. Files that
+   fail to read from storage are tried again before a download gives up.
 5. **Done:** admin page, gallery end dates, deleting, nightly database backup.
    See "The admin page" above.

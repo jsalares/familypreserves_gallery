@@ -4,7 +4,7 @@ import express from 'express';
 import { openDb, createQueries } from './db.js';
 import { createStorage, assertSafeKey } from './storage.js';
 import { createChangeHandler, loadOrganizing, MAX_CHANGES_PER_REQUEST, MAX_CUSTOM_FOLDERS } from './changes.js';
-import { planDownload, sendZip, sendPhoto, closeExifTool } from './download.js';
+import { planDownload, splitPlan, sendZip, sendPhoto, closeExifTool } from './download.js';
 import { createBackups } from './backup.js';
 import { createBatches, MAX_FILE_BYTES } from './batches.js';
 import {
@@ -667,7 +667,9 @@ export function createApp(config) {
       folder: p.source_folder,
       customFolders: org.foldersByPhoto.get(p.id) || [],
       people: org.peopleByPhoto.get(p.id) || [],
-      back: p.back_enhanced_key ? { filename: p.back_filename, enhanced_key: p.back_enhanced_key, rotation: p.back_rotation } : null,
+      back: p.back_enhanced_key
+        ? { filename: p.back_filename, enhanced_key: p.back_enhanced_key, rotation: p.back_rotation, bytes: p.back_bytes }
+        : null,
     }));
   };
 
@@ -681,23 +683,46 @@ export function createApp(config) {
     await sendPhoto({ res, storage, photo, side });
   });
 
-  // The zip download. ?raw=1&scanned=<folder>&custom=<folder> (repeatable)
-  // picks what goes in. Built while it downloads; see server/download.js.
+  // What the customer ticked: ?raw=1&scanned=<folder>&custom=<folder>
+  // (repeatable), split into parts of about 2 GB (see splitPlan).
+  const customerDownload = (order, query) => {
+    const list = (v) => new Set((Array.isArray(v) ? v : v == null ? [] : [v]).map(String));
+    const parts = { raw: query.raw === '1', scanned: list(query.scanned), custom: list(query.custom) };
+    const photos = photosForDownload(order);
+    const plan = planDownload({ order, photos, rawFiles: parts.raw ? q.rawFilesForOrder.all(order.id) : [], parts });
+    return { plan, parts: splitPlan(plan, config.zipPartBytes) };
+  };
+
+  // How a download splits into parts, so the page can offer one button each.
+  app.get('/api/g/:slug/download/parts', (req, res) => {
+    const order = customerOrder(req, res);
+    if (!order) return;
+    const { plan, parts } = customerDownload(order, req.query);
+    if (!plan.items.length) return res.status(400).json({ error: 'Choose at least one folder to download.' });
+    res.json({ parts: parts.map((p) => ({ number: p.number, files: p.files, bytes: p.bytes })) });
+  });
+
+  // The zip download, built while it downloads; see server/download.js.
+  // &part=N sends only that part. Without it everything comes in one zip.
   app.get('/api/g/:slug/download', async (req, res) => {
     const order = customerOrder(req, res);
     if (!order) return;
-    const list = (v) => new Set((Array.isArray(v) ? v : v == null ? [] : [v]).map(String));
-    const parts = { raw: req.query.raw === '1', scanned: list(req.query.scanned), custom: list(req.query.custom) };
-    const photos = photosForDownload(order);
-    const plan = planDownload({ order, photos, rawFiles: parts.raw ? q.rawFilesForOrder.all(order.id) : [], parts });
+    const { plan, parts } = customerDownload(order, req.query);
     if (!plan.items.length) return res.status(400).json({ error: 'Choose at least one folder to download.' });
-    const filename = `${plan.root}.zip`;
+    let send = plan;
+    let filename = `${plan.root}.zip`;
+    if (req.query.part != null) {
+      const part = parts[Number(req.query.part) - 1];
+      if (!part) return res.status(404).json({ error: 'That part could not be found. Please go back and start the download again.' });
+      send = { ...plan, items: part.items };
+      if (parts.length > 1) filename = `${plan.root} (part ${part.number} of ${parts.length}).zip`;
+    }
     res.set({
       'Content-Type': 'application/zip',
       'Content-Disposition': `attachment; filename="${filename.replace(/[^\x20-\x7e]|"/g, '_')}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
       'Cache-Control': 'no-store',
     });
-    await sendZip({ res, storage, plan });
+    await sendZip({ res, storage, plan: send });
   });
 
   // A batch of customer edits, applied in order. See server/changes.js.
