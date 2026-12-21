@@ -409,18 +409,18 @@ test('the zip download has enhanced photos with details, copies, and untouched r
   const files = await unzip(Buffer.from(await res.arrayBuffer()));
   const names = [...files.keys()].sort();
   assert.deepEqual(names, [
-    'FP-3000 Lee/Enhanced/Album 1/scan1.jpg',
-    'FP-3000 Lee/Enhanced/Album 1/scan1_b.jpg',
-    'FP-3000 Lee/Enhanced/Album 1/scan2.jpg',
-    'FP-3000 Lee/Enhanced/Album 1/stray_b.jpg',
     'FP-3000 Lee/My custom folders/Christmas/scan1.jpg',
     'FP-3000 Lee/My custom folders/Christmas/scan1_b.jpg',
-    'FP-3000 Lee/Raw scans/Album 1/notes.xmp',
-    'FP-3000 Lee/Raw scans/Album 1/scan1.tif',
-    'FP-3000 Lee/Raw scans/Box/b.tif',
+    'FP-3000 Lee/Original/Album 1/scan1.jpg',
+    'FP-3000 Lee/Original/Album 1/scan1_b.jpg',
+    'FP-3000 Lee/Original/Album 1/scan2.jpg',
+    'FP-3000 Lee/Original/Album 1/stray_b.jpg',
+    'FP-3000 Lee/Raw/Album 1/notes.xmp',
+    'FP-3000 Lee/Raw/Album 1/scan1.tif',
+    'FP-3000 Lee/Raw/Box/b.tif',
   ]);
   // Raw scans are byte for byte what was uploaded.
-  assert.equal(files.get('FP-3000 Lee/Raw scans/Album 1/scan1.tif').toString(), 'raw front bytes');
+  assert.equal(files.get('FP-3000 Lee/Raw/Album 1/scan1.tif').toString(), 'raw front bytes');
 
   // The enhanced front carries the details and its turn (90 degrees -> orientation 6).
   const out = path.join(tmp, 'check-front.jpg');
@@ -435,10 +435,10 @@ test('the zip download has enhanced photos with details, copies, and untouched r
   assert.deepEqual([t('PersonInImage')].flat(), ['Grandma Rose']);
   assert.deepEqual([t('Subject')].flat().sort(), ['Christmas', 'Grandma Rose', 'Summer trip']);
   // The back has its own turn (270 -> orientation 8).
-  fs.writeFileSync(out, files.get('FP-3000 Lee/Enhanced/Album 1/scan1_b.jpg'));
+  fs.writeFileSync(out, files.get('FP-3000 Lee/Original/Album 1/scan1_b.jpg'));
   assert.equal((await exiftool.read(out, ['-n'])).Orientation, 8);
   // A photo with nothing to add is left as uploaded.
-  fs.writeFileSync(out, files.get('FP-3000 Lee/Enhanced/Album 1/scan2.jpg'));
+  fs.writeFileSync(out, files.get('FP-3000 Lee/Original/Album 1/scan2.jpg'));
   assert.equal((await exiftool.read(out, ['-n'])).Orientation, undefined);
 
   // Small orders come as one part, and asking for that part gives the same zip.
@@ -452,7 +452,7 @@ test('the zip download has enhanced photos with details, copies, and untouched r
 
   // Only the raw scans.
   const rawOnly = await unzip(Buffer.from(await (await fetch(`${base}/api/g/${slug}/download?raw=1`, { headers: { cookie: ck } })).arrayBuffer()));
-  assert.equal([...rawOnly.keys()].every((n) => n.startsWith('FP-3000 Lee/Raw scans/')), true);
+  assert.equal([...rawOnly.keys()].every((n) => n.startsWith('FP-3000 Lee/Raw/')), true);
 });
 
 test('download helpers: turns, tags and safe names', () => {
@@ -769,7 +769,7 @@ test('customers can rename a photo and download it on its own', async () => {
   assert.equal((await fetch(`${apiBase}/photos/${p.id}/file?side=back`, { headers: { cookie } })).status, 404, 'no back');
 
   const zip = await unzip(Buffer.from(await (await fetch(`${apiBase}/download?scanned=Album%201`, { headers: { cookie } })).arrayBuffer()));
-  assert.ok([...zip.keys()].some((k) => k.endsWith('/Enhanced/Album 1/MomDad at the lake.jpg')));
+  assert.ok([...zip.keys()].some((k) => k.endsWith('/Original/Album 1/MomDad at the lake.jpg')));
 
   await send([{ op: 'photo.field', photoId: p.id, field: 'name', value: '' }]);
   const back = await fetch(`${apiBase}/photos/${p.id}/file`, { headers: { cookie } });
@@ -796,9 +796,9 @@ test('the admin page lists photos marked Restore and downloads them with their r
   assert.match(res.headers.get('content-disposition'), /Restore\.zip/);
   const zip = await unzip(Buffer.from(await res.arrayBuffer()));
   assert.deepEqual([...zip.keys()].sort(), [
-    'FP-3000 Lee - Restore/Enhanced/Album 1/scan1.jpg',
-    'FP-3000 Lee - Restore/Enhanced/Album 1/scan1_b.jpg',
-    'FP-3000 Lee - Restore/Raw scans/Album 1/scan1.tif',
+    'FP-3000 Lee - Restore/Original/Album 1/scan1.jpg',
+    'FP-3000 Lee - Restore/Original/Album 1/scan1_b.jpg',
+    'FP-3000 Lee - Restore/Raw/Album 1/scan1.tif',
   ]);
 
   const one = await fetch(`${base}/api/admin/orders/FP-3000/photos/${scan1.id}/file?side=back`, { headers: bearer });
@@ -819,4 +819,165 @@ test('customers can say what needs restoring', async () => {
   const tooLong = (await send([{ op: 'photo.field', photoId: p.id, field: 'restore_note', value: 'x'.repeat(501) }]).then((r) => r.json())).results;
   assert.equal(tooLong[0].ok, false);
   await send([{ op: 'photo.enhance', photoId: p.id, on: false }, { op: 'photo.field', photoId: p.id, field: 'restore_note', value: '' }]);
+});
+
+test('photos can have an original and an enhanced version; customers get either', async () => {
+  const dir = path.join(tmp, 'FP-8800 Diaz');
+  // Loose photos: originals in the album, enhanced copies in Enhanced.
+  await makeImage(path.join(dir, 'Box 1', 'Photo_0001.jpg'), 1000, 800, '#887766');
+  await makeImage(path.join(dir, 'Box 1', 'Photo_0001_b.jpg'), 1000, 800, '#ddddcc');
+  await makeImage(path.join(dir, 'Box 1', 'Photo_0002.jpg'), 900, 700, '#776655');
+  await makeImage(path.join(dir, 'Box 1', 'Enhanced', 'Photo_0001.jpg'), 1000, 800, '#aa8866');
+  await makeImage(path.join(dir, 'Box 1', 'Enhanced', 'Photo_0002.jpg'), 900, 700, '#997755');
+  await makeImage(path.join(dir, 'Box 1', 'Enhanced', 'Photo_0009.jpg'), 900, 700, '#997755'); // no original
+  // Slides: originals inside an Original folder, camera files in Raw.
+  await makeImage(path.join(dir, 'Slides', 'Original', 'DSC0005.jpg'), 1200, 800, '#445566');
+  fs.mkdirSync(path.join(dir, 'Slides', 'Raw'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'Slides', 'Raw', 'DSC0005.ARW'), 'camera bytes');
+  // The other layout: Enhanced at the top, with album folders inside.
+  await makeImage(path.join(dir, 'Album', 'a1.jpg'), 600, 400, '#334455');
+  await makeImage(path.join(dir, 'Enhanced', 'Album', 'a1.jpg'), 600, 400, '#556677');
+
+  const scan = scanOrder(dir);
+  assert.deepEqual(
+    scan.photos.map((p) => [p.folder, p.filename, p.back?.filename ?? null, p.enhanced?.filename ?? null]),
+    [
+      ['Album', 'a1.jpg', null, 'a1.jpg'],
+      ['Box 1', 'Photo_0001.jpg', 'Photo_0001_b.jpg', 'Photo_0001.jpg'],
+      ['Box 1', 'Photo_0002.jpg', null, 'Photo_0002.jpg'],
+      ['Slides', 'DSC0005.jpg', null, null],
+    ]
+  );
+  assert.deepEqual(scan.raws.map((r) => r.path), ['Slides/Raw/DSC0005.ARW']);
+  assert.match(scan.warnings.join('\n'), /Photo_0009\.jpg is an enhanced photo with no original/);
+
+  const result = await uploadOrder({ dir, order: 'FP-8800', title: 'Diaz', galleryUrl: base, adminToken: ADMIN_TOKEN, log: quiet });
+  assert.equal(result.uploaded, 4);
+  assert.equal(result.failed.length, 0);
+
+  const reset = await fetch(`${base}/api/admin/orders/FP-8800/reset-code`, { method: 'POST', headers: { authorization: `Bearer ${ADMIN_TOKEN}` } });
+  const { accessCode, order } = await reset.json();
+  const slug = order.url.split('/').pop();
+  const signIn = await fetch(`${base}/api/g/${slug}/sign-in`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.0.0.80' },
+    body: JSON.stringify({ code: accessCode }),
+  });
+  const ck = signIn.headers.get('set-cookie').split(';')[0];
+  const load = async () => (await fetch(`${base}/api/g/${slug}/gallery`, { headers: { cookie: ck } })).json();
+  const data = await load();
+  assert.equal(data.enhanced.files, 3);
+  const byName = Object.fromEntries(data.photos.map((p) => [`${p.folder}/${p.filename}`, p]));
+  const p1 = byName['Box 1/Photo_0001.jpg'];
+  assert.ok(p1.enhanced.screen && p1.enhanced.thumb);
+  assert.notEqual(p1.enhanced.screen, p1.screen);
+  assert.equal(byName['Slides/DSC0005.jpg'].enhanced, null);
+
+  // One photo on its own, in either version.
+  const orig = await fetch(`${base}/api/g/${slug}/photos/${p1.id}/file`, { headers: { cookie: ck } });
+  const enh = await fetch(`${base}/api/g/${slug}/photos/${p1.id}/file?side=enhanced`, { headers: { cookie: ck } });
+  assert.equal(orig.status, 200);
+  assert.equal(enh.status, 200);
+  const color = async (res) => (await sharp(Buffer.from(await res.arrayBuffer())).stats()).channels[0].mean;
+  assert.ok(Math.abs((await color(orig)) - 0x88) < 6, 'original is the original');
+  assert.ok(Math.abs((await color(enh)) - 0xaa) < 6, 'enhanced is the enhanced copy');
+  const slideEnh = await fetch(`${base}/api/g/${slug}/photos/${byName['Slides/DSC0005.jpg'].id}/file?side=enhanced`, { headers: { cookie: ck } });
+  assert.equal(slideEnh.status, 404);
+
+  // A custom folder, to see which version its copies get.
+  await fetch(`${base}/api/g/${slug}/changes`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: ck },
+    body: JSON.stringify({
+      changes: [
+        { op: 'folder.create', name: 'Best' },
+        { op: 'photo.folder', photoId: p1.id, name: 'Best', on: true },
+        { op: 'photo.folder', photoId: byName['Slides/DSC0005.jpg'].id, name: 'Best', on: true },
+        // Added while looking at the original: the copy is the original.
+        { op: 'photo.folder', photoId: byName['Box 1/Photo_0002.jpg'].id, name: 'Best', on: true, version: 'original' },
+      ],
+    }),
+  });
+  const bad = await fetch(`${base}/api/g/${slug}/changes`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: ck },
+    body: JSON.stringify({ changes: [{ op: 'photo.folder', photoId: p1.id, name: 'Best', on: true, version: 'sepia' }] }),
+  });
+  assert.equal((await bad.json()).results[0].ok, false);
+  const reloaded = await load();
+  assert.deepEqual(reloaded.photos.find((p) => p.filename === 'Photo_0002.jpg').copyVersions, { Best: 'original' });
+  assert.deepEqual(reloaded.photos.find((p) => p.id === p1.id).copyVersions, {});
+
+  // Restore requests say which version the customer was looking at.
+  await fetch(`${base}/api/g/${slug}/changes`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: ck },
+    body: JSON.stringify({
+      changes: [
+        { op: 'photo.enhance', photoId: p1.id, on: true, version: 'enhanced' },
+        { op: 'photo.enhance', photoId: byName['Box 1/Photo_0002.jpg'].id, on: true }, // an older page: not known
+        { op: 'photo.enhance', photoId: byName['Slides/DSC0005.jpg'].id, on: true, version: 'original' },
+      ],
+    }),
+  });
+  const restore = await (await fetch(`${base}/api/admin/orders/FP-8800/restore`, { headers: { authorization: `Bearer ${ADMIN_TOKEN}` } })).json();
+  assert.deepEqual(
+    restore.photos.map((p) => [p.filename, p.restoreVersion]),
+    [['Photo_0001.jpg', 'enhanced'], ['Photo_0002.jpg', null], ['DSC0005.jpg', 'original']]
+  );
+  assert.equal((await load()).photos.find((p) => p.id === p1.id).restoreVersion, 'enhanced');
+  const zipOf = async (qs) => {
+    const res = await fetch(`${base}/api/g/${slug}/download?${qs}`, { headers: { cookie: ck } });
+    assert.equal(res.status, 200);
+    return [...(await unzip(Buffer.from(await res.arrayBuffer()))).keys()].sort();
+  };
+  const all = await zipOf('raw=1&original=1&enhanced=1&scanned=Box%201&scanned=Slides&custom=Best');
+  assert.deepEqual(all, [
+    'FP-8800 Diaz/Enhanced/Box 1/Photo_0001.jpg',
+    'FP-8800 Diaz/Enhanced/Box 1/Photo_0001_b.jpg',
+    'FP-8800 Diaz/Enhanced/Box 1/Photo_0002.jpg',
+    'FP-8800 Diaz/My custom folders/Best/DSC0005.jpg',
+    'FP-8800 Diaz/My custom folders/Best/Photo_0001.jpg',
+    'FP-8800 Diaz/My custom folders/Best/Photo_0001_b.jpg',
+    'FP-8800 Diaz/My custom folders/Best/Photo_0002.jpg',
+    'FP-8800 Diaz/Original/Box 1/Photo_0001.jpg',
+    'FP-8800 Diaz/Original/Box 1/Photo_0001_b.jpg',
+    'FP-8800 Diaz/Original/Box 1/Photo_0002.jpg',
+    'FP-8800 Diaz/Original/Slides/DSC0005.jpg',
+    'FP-8800 Diaz/Raw/Slides/DSC0005.ARW',
+  ]);
+  // Copies are of the version they were added as: Photo_0002 (original) and
+  // Photo_0001 (added by an older page, so enhanced).
+  const res2 = await fetch(`${base}/api/g/${slug}/download?original=0&enhanced=0&custom=Best`, { headers: { cookie: ck } });
+  const best = await unzip(Buffer.from(await res2.arrayBuffer()));
+  const mean = async (buf) => (await sharp(buf).stats()).channels[0].mean;
+  assert.ok(Math.abs((await mean(best.get('FP-8800 Diaz/My custom folders/Best/Photo_0002.jpg'))) - 0x77) < 6);
+  assert.ok(Math.abs((await mean(best.get('FP-8800 Diaz/My custom folders/Best/Photo_0001.jpg'))) - 0xaa) < 6);
+  const enhancedOnly = await zipOf('original=0&enhanced=1&scanned=Box%201&scanned=Slides');
+  assert.deepEqual(enhancedOnly, [
+    'FP-8800 Diaz/Enhanced/Box 1/Photo_0001.jpg',
+    'FP-8800 Diaz/Enhanced/Box 1/Photo_0001_b.jpg',
+    'FP-8800 Diaz/Enhanced/Box 1/Photo_0002.jpg',
+  ]);
+  const parts = await (await fetch(`${base}/api/g/${slug}/download/parts?original=0&enhanced=0&scanned=Box%201`, { headers: { cookie: ck } })).json();
+  assert.match(parts.error, /Choose at least one/);
+
+  // Uploading again with the enhanced folders left out keeps them; uploading
+  // after an Enhanced folder is gone removes those versions.
+  await uploadOrder({ dir, order: 'FP-8800', galleryUrl: base, adminToken: ADMIN_TOKEN, log: quiet, skipEnhanced: true });
+  assert.equal((await load()).enhanced.files, 3);
+  fs.rmSync(path.join(dir, 'Enhanced'), { recursive: true });
+  await uploadOrder({ dir, order: 'FP-8800', galleryUrl: base, adminToken: ADMIN_TOKEN, log: quiet });
+  assert.equal((await load()).enhanced.files, 2);
+
+  // Deleting a folder removes its enhanced files from storage too.
+  const enhKeys = db.prepare(`SELECT e.file_key FROM photo_enhanced e JOIN photos p ON p.id = e.photo_id JOIN source_folders f ON f.id = p.source_folder_id WHERE f.name = 'Box 1'`).all();
+  assert.equal(enhKeys.length, 2);
+  const del = await fetch(`${base}/api/admin/orders/FP-8800/folders`, {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN_TOKEN}` },
+    body: JSON.stringify({ confirm: 'FP-8800', folder: 'Box 1' }),
+  });
+  assert.equal(del.status, 200);
+  for (const { file_key } of enhKeys) assert.equal(fs.existsSync(path.join(tmp, 'data', 'files', file_key)), false);
 });

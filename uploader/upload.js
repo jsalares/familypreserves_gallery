@@ -3,20 +3,32 @@
 //
 //   npm run upload -- "C:\Orders\FP-1042 Martin" --order FP-1042 --title "The Martin Family Collection"
 //
-// Add --no-raw to leave the raw folders out (upload them later by running it
-// again without --no-raw).
+// Add --no-raw to leave the raw folders out, or --no-enhanced to leave the
+// enhanced folders out (upload them later by running it again without).
 //
-// In each album folder the photos are the enhanced versions (what the
-// customer sees). A file ending in _b is the back of the photo with the same
-// name, or the same name ending in _a. Anything in a "raw" folder is uploaded
-// exactly as it is, only for the customer to download; it is never matched,
-// resized or shown.
+// Each album folder can hold three versions of its photos:
+//
+//   Original  the photos as scanned or delivered (a slide after cropping, a
+//             FastFoto scan as it came off the scanner). These can sit right
+//             in the album folder or in an "Original" folder inside it.
+//             Every photo has one.
+//   Enhanced  colour-corrected copies with the same names as the originals,
+//             in an "Enhanced" folder. Optional: slides usually have none.
+//             Customers can switch between the two in the gallery.
+//   Raw       anything in a "Raw" folder (camera ARW files, big TIFFs),
+//             uploaded exactly as it is, only for the customer to download;
+//             never matched, resized or shown. Loose photos usually have none.
+//
+// A file ending in _b is the back of the photo with the same name, or the
+// same name ending in _a. Backs are only scanned once, so they live with the
+// originals.
 //
 // The admin page's "Upload folders" button runs this same code on the server.
 //
-//   FP-1042 Martin\Album 1\scan001.jpg        photo (front)
-//   FP-1042 Martin\Album 1\scan001_b.jpg      back of the same photo
-//   FP-1042 Martin\Album 1\raw\…              raw scans, for download
+//   FP-1042 Martin\Album 1\scan001.jpg            original photo (front)
+//   FP-1042 Martin\Album 1\scan001_b.jpg          back of the same photo
+//   FP-1042 Martin\Album 1\Enhanced\scan001.jpg   enhanced version of it
+//   FP-1042 Martin\Album 1\Raw\…                  raw files, for download
 //
 // Each album folder becomes one of the customer's scanned folders. Safe to run
 // again: anything already uploaded is skipped, so an interrupted upload picks
@@ -37,6 +49,8 @@ const IMAGE_TYPES = {
   '.tiff': 'image/tiff',
 };
 const RAW_DIR = /^raw$/i;
+const ENHANCED_DIR = /^enhanced$/i;
+const ORIGINAL_DIR = /^originals?$/i; // its photos belong to the album folder around it
 const BACK = /^(.*)_b$/i; // scan001_b is the back of scan001 (or of scan001_a)
 const SCREEN_EDGE = 2048; // what customers browse
 const THUMB_EDGE = 480; // grid and filmstrip
@@ -49,69 +63,109 @@ const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 
 // ------------------------------------------------------------------ scanning
 
+// album: the album folder a file belongs to, relative to the order folder
+// ("" for the order folder itself). Original and Enhanced folders belong to
+// the album folder around them, so both layouts work:
+//   Album 1\Enhanced\scan001.jpg   and   Enhanced\Album 1\scan001.jpg
 function walkOrder(orderDir) {
+  const originals = [];
   const enhanced = [];
   const raws = [];
-  const walk = (dir, inRaw) => {
+  const walk = (dir, album, kind) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (entry.name.startsWith('.') || entry.name === 'gallery-access.txt') continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        walk(full, inRaw || RAW_DIR.test(entry.name));
-      } else if (inRaw) {
+        if (kind === 'raw' || RAW_DIR.test(entry.name)) walk(full, album, 'raw');
+        else if (kind) walk(full, path.join(album, entry.name), kind); // Enhanced\Album 1 is Album 1's
+        else if (ENHANCED_DIR.test(entry.name)) walk(full, album, 'enhanced');
+        else if (ORIGINAL_DIR.test(entry.name)) walk(full, album, 'original');
+        else walk(full, path.relative(orderDir, full), null);
+      } else if (kind === 'raw') {
         // Paths use / so they read the same on every computer and in the zip.
         raws.push({ file: full, path: path.relative(orderDir, full).split(path.sep).join('/') });
       } else if (IMAGE_TYPES[path.extname(entry.name).toLowerCase()]) {
-        enhanced.push({ file: full, filename: entry.name, relDir: path.relative(orderDir, dir) });
+        (kind === 'enhanced' ? enhanced : originals).push({ file: full, filename: entry.name, relDir: album, shown: path.relative(orderDir, full) });
       }
     }
   };
-  walk(orderDir, false);
-  return { enhanced, raws };
+  walk(orderDir, '', null);
+  return { originals, enhanced, raws };
 }
 
-// Finds the photos in an order folder, attaching each back (scan001_b) to its
-// front, plus the raw files to upload as they are.
+// Finds the photos in an order folder, attaching each back (scan001_b) and
+// enhanced version to its original, plus the raw files to upload as they are.
 // Returns { photos, raws, warnings }.
 export function scanOrder(orderDir) {
-  const { enhanced, raws } = walkOrder(orderDir);
+  const { originals, enhanced, raws } = walkOrder(orderDir);
   const warnings = [];
   const nameKey = (relDir, filename) => path.join(relDir, path.parse(filename).name).toLowerCase();
 
   const byName = new Map();
   const duplicates = [];
-  for (const e of enhanced) {
+  for (const e of originals) {
     const k = nameKey(e.relDir, e.filename);
-    if (byName.has(k)) duplicates.push(path.join(e.relDir, e.filename));
+    if (byName.has(k)) duplicates.push(e.shown);
     else byName.set(k, e);
   }
   if (duplicates.length) {
     throw new Error(`These share a name with another photo in the same folder (only the extension differs), so a back can't be matched to them:\n  ${duplicates.join('\n  ')}`);
   }
 
-  const hasAlbums = enhanced.some((e) => e.relDir !== '');
+  const hasAlbums = originals.some((e) => e.relDir !== '');
   const folderName = (relDir) => (relDir === '' ? (hasAlbums ? LOOSE_FOLDER : ONLY_FOLDER) : relDir.split(path.sep).join(' - '));
 
   const backOf = new Map(); // front -> back
-  for (const e of enhanced) {
+  for (const e of originals) {
     const m = BACK.exec(path.parse(e.filename).name);
     if (!m) continue;
     // The front is scan001 or scan001_a.
     const front = byName.get(nameKey(e.relDir, m[1])) || byName.get(nameKey(e.relDir, `${m[1]}_a`));
     if (front) backOf.set(front, e);
-    else warnings.push(`${path.join(e.relDir, e.filename)} looks like the back of a photo, but there is no front called ${m[1]} or ${m[1]}_a. Uploading it as its own photo.`);
+    else warnings.push(`${e.shown} looks like the back of a photo, but there is no front called ${m[1]} or ${m[1]}_a. Uploading it as its own photo.`);
   }
   const backs = new Set(backOf.values());
 
-  const photos = enhanced
+  // Each enhanced file goes with the original of the same name in its album
+  // (scan001 or scan001_a).
+  const enhancedOf = new Map(); // original -> enhanced
+  const enhancedSeen = new Set();
+  for (const e of enhanced) {
+    const stem = path.parse(e.filename).name;
+    const k = nameKey(e.relDir, e.filename);
+    if (enhancedSeen.has(k)) {
+      warnings.push(`${e.shown} shares a name with another enhanced photo in the same folder (only the extension differs). Left out.`);
+      continue;
+    }
+    enhancedSeen.add(k);
+    if (BACK.test(stem)) {
+      warnings.push(`${e.shown} looks like an enhanced back. Backs only have one version, so it was left out.`);
+      continue;
+    }
+    const a = /^(.*)_a$/i.exec(stem);
+    const original = byName.get(k) || byName.get(nameKey(e.relDir, `${stem}_a`)) || (a && byName.get(nameKey(e.relDir, a[1])));
+    if (!original || backs.has(original)) {
+      warnings.push(`${e.shown} is an enhanced photo with no original called ${stem} next to its Enhanced folder. Left out.`);
+      continue;
+    }
+    enhancedOf.set(original, e);
+  }
+
+  const photos = originals
     .filter((e) => !backs.has(e))
     .map((e) => {
       const back = backOf.get(e);
-      return { folder: folderName(e.relDir), file: e.file, filename: e.filename, back: back ? { file: back.file, filename: back.filename } : null };
+      const enh = enhancedOf.get(e);
+      return {
+        folder: folderName(e.relDir),
+        file: e.file,
+        filename: e.filename,
+        back: back ? { file: back.file, filename: back.filename } : null,
+        enhanced: enh ? { file: enh.file, filename: enh.filename } : null,
+      };
     })
     .sort((a, b) => collator.compare(a.folder, b.folder) || collator.compare(a.filename, b.filename));
 
-  if (raws.length === 0) warnings.push('No "raw" folder found, so there are no raw scans to upload.');
   raws.sort((a, b) => collator.compare(a.path, b.path));
   return { photos, raws, warnings };
 }
@@ -154,7 +208,7 @@ async function put(url, body, contentType) {
 
 // ------------------------------------------------------------------ the upload
 
-export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, log = console.log, progress = () => {}, skipRaw = false }) {
+export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, log = console.log, progress = () => {}, skipRaw = false, skipEnhanced = false }) {
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`Folder not found: ${dir}`);
   const call = client(galleryUrl, adminToken);
   const code = String(order).trim().toUpperCase();
@@ -169,16 +223,18 @@ export async function uploadOrder({ dir, order, title, galleryUrl, adminToken, l
   }
 
   const scanned = scanOrder(dir);
-  const { photos, warnings } = scanned;
+  const { warnings } = scanned;
   const raws = skipRaw ? [] : scanned.raws;
-  if (skipRaw) {
-    const i = warnings.findIndex((w) => w.startsWith('No "raw" folder'));
-    if (i >= 0) warnings.splice(i, 1);
-    if (scanned.raws.length) log(`Leaving out ${scanned.raws.length} raw files (--no-raw).`);
-  }
+  if (skipRaw && scanned.raws.length) log(`Leaving out ${scanned.raws.length} raw files.`);
+  const enhancedFound = scanned.photos.filter((p) => p.enhanced).length;
+  // Left out: the photo is sent without an "enhanced" entry, so an enhanced
+  // version uploaded earlier stays in the gallery.
+  const photos = skipEnhanced ? scanned.photos.map(({ enhanced, ...p }) => p) : scanned.photos;
+  if (skipEnhanced && enhancedFound) log(`Leaving out ${enhancedFound} enhanced photos.`);
   if (photos.length === 0 && raws.length === 0) throw new Error('No photos found (looking for .jpg, .jpeg, .png, .tif, .tiff).');
   const backs = photos.filter((p) => p.back).length;
-  log(`Found ${photos.length} photos${backs ? ` (${backs} with a back)` : ''} in ${new Set(photos.map((p) => p.folder)).size} folders, and ${raws.length} raw files.`);
+  const withEnhanced = photos.filter((p) => p.enhanced).length;
+  log(`Found ${photos.length} photos${backs ? ` (${backs} with a back)` : ''}${withEnhanced ? ` (${withEnhanced} with an enhanced version)` : ''} in ${new Set(photos.map((p) => p.folder)).size} folders, and ${raws.length} raw files.`);
   for (const w of warnings) log(`\n${w}`);
   log('');
 
@@ -270,6 +326,8 @@ async function readSide(code, side) {
       bytes: data.length,
       width: sideways ? meta.height : meta.width,
       height: sideways ? meta.width : meta.height,
+      // Every full-size file (original, back or enhanced) lives under
+      // "enhanced/" for historical reasons; the checksum keeps them apart.
       enhancedKey: `orders/${code}/enhanced/${sha256}${ext}`,
       screenKey: `orders/${code}/screen/${sha256}.jpg`,
       thumbKey: `orders/${code}/thumb/${sha256}.jpg`,
@@ -283,8 +341,9 @@ const resized = (data, edge) =>
 async function uploadOne(call, code, item) {
   const sides = [await readSide(code, item)];
   if (item.back) sides.push(await readSide(code, item.back));
+  if (item.enhanced) sides.push(await readSide(code, item.enhanced));
 
-  // In upload order. The front's enhanced file goes last, so a half-finished
+  // In upload order. The front's full-size file goes last, so a half-finished
   // photo is retried next run.
   const jobs = [];
   for (const s of sides) {
@@ -308,8 +367,12 @@ async function uploadOne(call, code, item) {
     didUpload = true;
   }
 
-  const [front, back] = sides.map((s) => s.record);
-  return { didUpload, record: { folder: item.folder, ...front, back: back || null } };
+  const records = sides.map((s) => s.record);
+  const front = records.shift();
+  const back = item.back ? records.shift() : null;
+  const record = { folder: item.folder, ...front, back };
+  if ('enhanced' in item) record.enhanced = item.enhanced ? records.shift() : null;
+  return { didUpload, record };
 }
 
 const RAW_CONTENT_TYPES = { '.tif': 'image/tiff', '.tiff': 'image/tiff', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' };
@@ -338,11 +401,11 @@ async function main() {
 
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { order: { type: 'string' }, title: { type: 'string' }, 'no-raw': { type: 'boolean' } },
+    options: { order: { type: 'string' }, title: { type: 'string' }, 'no-raw': { type: 'boolean' }, 'no-enhanced': { type: 'boolean' } },
   });
   const dir = positionals[0];
   if (!dir || !values.order) {
-    console.error('Usage: npm run upload -- "C:\\Orders\\FP-1042 Martin" --order FP-1042 --title "The Martin Family Collection" [--no-raw]');
+    console.error('Usage: npm run upload -- "C:\\Orders\\FP-1042 Martin" --order FP-1042 --title "The Martin Family Collection" [--no-raw] [--no-enhanced]');
     process.exit(2);
   }
   const galleryUrl = process.env.GALLERY_URL || process.env.PUBLIC_URL;
@@ -351,7 +414,7 @@ async function main() {
     console.error('Set GALLERY_URL and ADMIN_TOKEN in the .env file first (see .env.example).');
     process.exit(2);
   }
-  const result = await uploadOrder({ dir: path.resolve(dir), order: values.order, title: values.title, galleryUrl, adminToken, skipRaw: Boolean(values['no-raw']) });
+  const result = await uploadOrder({ dir: path.resolve(dir), order: values.order, title: values.title, galleryUrl, adminToken, skipRaw: Boolean(values['no-raw']), skipEnhanced: Boolean(values['no-enhanced']) });
   process.exit(result.failed.length ? 1 : 0);
 }
 

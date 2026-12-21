@@ -125,6 +125,34 @@ export const MIGRATIONS = [
   `
   ALTER TABLE photos ADD COLUMN restore_note TEXT;
   `,
+  // 6: a photo can come in two versions. The photos row (and its back) is
+  // the ORIGINAL, as scanned or delivered; its enhanced_key column is just
+  // the full-size file. An enhanced (colour-corrected) version, when there is
+  // one, lives here. Customers switch between the two; backs have one version.
+  `
+  CREATE TABLE photo_enhanced (
+    photo_id    INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    filename    TEXT NOT NULL,
+    sha256      TEXT NOT NULL,
+    bytes       INTEGER NOT NULL,
+    width       INTEGER,
+    height      INTEGER,
+    file_key    TEXT NOT NULL,
+    screen_key  TEXT NOT NULL,
+    thumb_key   TEXT NOT NULL
+  );
+  `,
+  // 7: a custom-folder copy is of the version the customer was looking at
+  // when they added it ('original' or 'enhanced'). NULL (copies made before
+  // this) means the enhanced version when there is one.
+  `
+  ALTER TABLE photo_custom_folders ADD COLUMN version TEXT;
+  `,
+  // 8: which version the customer was looking at when they ticked "Restore
+  // this photo" ('original' or 'enhanced'; NULL before this).
+  `
+  ALTER TABLE photos ADD COLUMN restore_version TEXT;
+  `,
 ];
 
 export function openDb(dataDir) {
@@ -183,6 +211,19 @@ export function createQueries(db) {
         screen_key = excluded.screen_key, thumb_key = excluded.thumb_key
     `),
     deleteBack: db.prepare('DELETE FROM photo_backs WHERE photo_id = ?'),
+    upsertEnhanced: db.prepare(`
+      INSERT INTO photo_enhanced (photo_id, filename, sha256, bytes, width, height, file_key, screen_key, thumb_key)
+      VALUES (@photo_id, @filename, @sha256, @bytes, @width, @height, @enhanced_key, @screen_key, @thumb_key)
+      ON CONFLICT (photo_id) DO UPDATE SET
+        filename = excluded.filename, sha256 = excluded.sha256, bytes = excluded.bytes,
+        width = excluded.width, height = excluded.height, file_key = excluded.file_key,
+        screen_key = excluded.screen_key, thumb_key = excluded.thumb_key
+    `),
+    deleteEnhanced: db.prepare('DELETE FROM photo_enhanced WHERE photo_id = ?'),
+    enhancedTotals: db.prepare(`
+      SELECT COUNT(*) AS files, COALESCE(SUM(e.bytes), 0) AS bytes
+      FROM photo_enhanced e JOIN photos p ON p.id = e.photo_id WHERE p.order_id = ?
+    `),
     upsertRawFile: db.prepare(`
       INSERT INTO raw_files (order_id, path, sha256, bytes, key) VALUES (@order_id, @path, @sha256, @bytes, @key)
       ON CONFLICT (order_id, path) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes, key = excluded.key
@@ -196,9 +237,12 @@ export function createQueries(db) {
       SELECT p.*, f.name AS source_folder,
              b.filename AS back_filename, b.width AS back_width, b.height AS back_height,
              b.screen_key AS back_screen_key, b.thumb_key AS back_thumb_key, b.rotation AS back_rotation,
-             b.enhanced_key AS back_enhanced_key, b.bytes AS back_bytes
+             b.enhanced_key AS back_enhanced_key, b.bytes AS back_bytes,
+             e.filename AS enh_filename, e.width AS enh_width, e.height AS enh_height, e.bytes AS enh_bytes,
+             e.file_key AS enh_file_key, e.screen_key AS enh_screen_key, e.thumb_key AS enh_thumb_key
       FROM photos p JOIN source_folders f ON f.id = p.source_folder_id
       LEFT JOIN photo_backs b ON b.photo_id = p.id
+      LEFT JOIN photo_enhanced e ON e.photo_id = p.id
       WHERE p.order_id = ?
       ORDER BY f.position, f.id, p.position, p.id
     `),

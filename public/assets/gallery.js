@@ -54,6 +54,8 @@ const S = {
   confirmDelete: false,
   zoom: null, // { id, side } when one side of a two-sided photo is shown on its own
   raw: { files: 0, bytes: 0 },
+  enhanced: { files: 0, bytes: 0 }, // photos that also have an enhanced version
+  version: 'enhanced', // which version to show where a photo has both: enhanced | original
   dl: null, // the download screen: { scanned: Set, custom: Set, raw, started }
   welcome: false, // the welcome screen, shown on a first visit from this device
   folderDraft: '',
@@ -61,6 +63,37 @@ const S = {
 
 const byId = new Map();
 const inFolder = (p, name) => p.customFolders.includes(name);
+
+// Original or enhanced: the gallery-wide switch, remembered on this device.
+// Photos without an enhanced version always show the original.
+const versionKey = `fpg-version:${slug}`;
+const hasVersions = () => S.enhanced.files > 0;
+// A custom-folder copy is of the version that was on screen when it was
+// added; copies from before that are of the enhanced one.
+const copyVersion = (p, name) => p.copyVersions?.[name] || (p.enhanced ? 'enhanced' : 'original');
+// Inside a custom folder each copy shows its own version; elsewhere the switch decides.
+const showsEnhanced = (p) =>
+  Boolean(p.enhanced) && (S.view.kind === 'folder' && inFolder(p, S.view.name) ? copyVersion(p, S.view.name) === 'enhanced' : S.version === 'enhanced');
+const inCopyView = () => S.view.kind === 'folder';
+// Beside a ticked folder: which version its copy is, when there's a choice.
+const copyTag = (p, name) => (p.enhanced ? `<span class="copy-version"> · ${copyVersion(p, name) === 'enhanced' ? 'enhanced' : 'original'}</span>` : '');
+const thumbOf = (p) => (showsEnhanced(p) ? p.enhanced.thumb : p.thumb);
+const screenOf = (p) => (showsEnhanced(p) ? p.enhanced.screen : p.screen);
+function setVersion(v) {
+  S.version = v;
+  try {
+    localStorage.setItem(versionKey, v);
+  } catch {
+    // Private browsing: it just won't be remembered.
+  }
+}
+function savedVersion() {
+  try {
+    return localStorage.getItem(versionKey) === 'original' ? 'original' : 'enhanced';
+  } catch {
+    return 'enhanced';
+  }
+}
 
 function visiblePhotos() {
   const v = S.view;
@@ -240,6 +273,7 @@ function applyLocal(c) {
         if (!photo.customFolders.includes(c.name)) {
           photo.customFolders = S.custom.filter((f) => f === c.name || photo.customFolders.includes(f));
         }
+        if (c.version) photo.copyVersions = { ...photo.copyVersions, [c.name]: c.version };
       } else {
         photo.customFolders = photo.customFolders.filter((f) => f !== c.name);
       }
@@ -258,6 +292,7 @@ function applyLocal(c) {
       return;
     case 'photo.enhance':
       if (photo) photo.enhance = Boolean(c.on);
+      if (photo && c.on && c.version) photo.restoreVersion = c.version;
       return;
     case 'photo.rotate': {
       const target = c.side === 'back' ? photo?.back : photo;
@@ -283,14 +318,14 @@ function inverseOf(c) {
       if (!photo) return [];
       return [
         ...(S.custom.includes(c.name) ? [] : [{ op: 'folder.delete', name: c.name }]),
-        { ...c, on: inFolder(photo, c.name) },
+        { ...c, on: inFolder(photo, c.name), ...(inFolder(photo, c.name) ? { version: copyVersion(photo, c.name) } : {}) },
       ].reverse();
     case 'photo.person':
       return photo ? [{ ...c, on: photo.people.includes(c.name) }] : [];
     case 'photo.field':
       return photo ? [{ ...c, value: photo[c.field] || '' }] : [];
     case 'photo.enhance':
-      return photo ? [{ ...c, on: photo.enhance }] : [];
+      return photo ? [{ ...c, on: photo.enhance, ...(photo.restoreVersion ? { version: photo.restoreVersion } : {}) }] : [];
     case 'photo.rotate': {
       const target = c.side === 'back' ? photo?.back : photo;
       return target ? [{ ...c, degrees: target.rotation }] : [];
@@ -396,7 +431,10 @@ function toggleFolder(photo, name) {
     S.openId = photo.id;
     S.keepId = photo.id;
   }
-  act(on ? `copy to ${name}` : `remove from ${name}`, [{ op: 'photo.folder', photoId: photo.id, name, on }]);
+  // The copy is of the version on screen (original or enhanced).
+  const change = { op: 'photo.folder', photoId: photo.id, name, on };
+  if (on) change.version = showsEnhanced(photo) ? 'enhanced' : 'original';
+  act(on ? `copy to ${name}` : `remove from ${name}`, [change]);
 }
 
 function stepFrom(photo, dir) {
@@ -445,7 +483,10 @@ function rotate(photo, side, dir) {
 }
 
 function toggleEnhance(photo) {
-  act(photo.enhance ? 'untick Restore' : 'tick Restore', [{ op: 'photo.enhance', photoId: photo.id, on: !photo.enhance }]);
+  const change = { op: 'photo.enhance', photoId: photo.id, on: !photo.enhance };
+  // Which version they want restored: the one on screen.
+  if (change.on) change.version = showsEnhanced(photo) ? 'enhanced' : 'original';
+  act(photo.enhance ? 'untick Restore' : 'tick Restore', [change]);
 }
 
 // --------------------------------------------------------------- rendering
@@ -618,7 +659,7 @@ function renderGrid(list) {
     .map(
       (p) => `<figure class="tile">
         <button type="button" class="tile-img" data-act="open" data-id="${p.id}" aria-label="Open ${esc(p.filename)}">
-          <img src="${esc(p.thumb)}" alt="" loading="lazy" decoding="async" class="r${p.rotation}">
+          <img src="${esc(thumbOf(p))}" alt="" loading="lazy" decoding="async" class="r${p.rotation}">
           ${p.back ? '<span class="badge badge-left">Front &amp; back</span>' : ''}
           ${p.enhance ? '<span class="badge">Restore</span>' : ''}
         </button>
@@ -645,7 +686,7 @@ function renderGrid(list) {
 // The big photo. A photo with a back shows both sides next to each other;
 // tapping one shows it on its own, tapping again goes back to both.
 function renderStage(p) {
-  const sides = [{ side: 'front', label: 'Front', src: p.screen, rot: p.rotation }];
+  const sides = [{ side: 'front', label: 'Front', src: screenOf(p), rot: p.rotation }];
   if (p.back) sides.push({ side: 'back', label: 'Back', src: p.back.screen, rot: p.back.rotation });
   const zoom = p.back && S.zoom?.id === p.id ? S.zoom.side : null;
   const shown = zoom ? sides.filter((x) => x.side === zoom) : sides;
@@ -663,10 +704,23 @@ function renderStage(p) {
       <button type="button" class="turn" data-act="rotate" data-id="${p.id}" data-side="${x.side}" data-dir="-90" aria-label="Turn the ${x.label.toLowerCase()} left">${ICON.rotL}<span>Turn left</span></button>
       <button type="button" class="turn" data-act="rotate" data-id="${p.id}" data-side="${x.side}" data-dir="90" aria-label="Turn the ${x.label.toLowerCase()} right"><span>Turn right</span>${ICON.rotR}</button>
     </span>`;
-  return `<div class="stage-frame${shown.length > 1 ? ' two' : ''}${zoom ? ' zoomed' : ''}">${frame}</div>
+  // Which version is on screen, when the gallery has both.
+  const tag = hasVersions()
+    ? `<p class="version-tag${showsEnhanced(p) ? ' is-enhanced' : ''}">${
+        inCopyView() && p.enhanced
+          ? `${showsEnhanced(p) ? 'Enhanced' : 'Original'} copy`
+          : showsEnhanced(p)
+            ? 'Enhanced'
+            : p.enhanced
+              ? 'Original, as scanned'
+              : 'Original · this photo has no enhanced version'
+      }</p>`
+    : '';
+  const front = showsEnhanced(p) ? 'enhanced' : 'front';
+  return `${tag}<div class="stage-frame${shown.length > 1 ? ' two' : ''}${zoom ? ' zoomed' : ''}">${frame}</div>
     <div class="rotate-bar">${shown.map(turn).join('')}
       <span class="dl-one">
-        <a class="turn" href="${fileUrl(p)}" download>${ICON.download}<span>Download ${p.back ? 'front' : 'this photo'}</span></a>
+        <a class="turn" href="${fileUrl(p, front)}" download>${ICON.download}<span>Download ${p.back ? 'front' : 'this photo'}</span></a>
         ${p.back ? `<a class="turn" href="${fileUrl(p, 'back')}" download>${ICON.download}<span>Download back</span></a>` : ''}
       </span>
       ${zoom ? `<button type="button" class="pill" data-act="zoom-side" data-id="${p.id}" data-side="${zoom}">Show both sides</button>` : ''}
@@ -677,7 +731,7 @@ function renderStage(p) {
 const extOf = (f) => (/\.[^.]+$/.exec(f)?.[0] || '').toLowerCase();
 const baseName = (f) => f.replace(/\.[^.]+$/, '');
 const displayName = (p) => (p.name ? `${p.name}${extOf(p.filename)}` : p.filename);
-const fileUrl = (p, side) => `/api/g/${encodeURIComponent(slug)}/photos/${p.id}/file${side === 'back' ? '?side=back' : ''}`;
+const fileUrl = (p, side) => `/api/g/${encodeURIComponent(slug)}/photos/${p.id}/file${side && side !== 'front' ? `?side=${side}` : ''}`;
 
 function renderViewer(list) {
   let i = list.findIndex((p) => p.id === S.openId);
@@ -705,12 +759,13 @@ function renderViewer(list) {
         ${removeFrom ? `<button type="button" class="remove-here" data-act="remove-here" data-id="${p.id}">${ICON.x} Remove from ${esc(removeFrom)}</button>` : ''}
         <section>
           <h3>Copy to custom folders</h3>
+          ${p.enhanced && !inCopyView() ? `<p class="note">Copies the <strong>${showsEnhanced(p) ? 'enhanced' : 'original'}</strong> version you're looking at.</p>` : ''}
           ${
             useDropdown(S.custom)
               ? `${folderPicker(p, 'viewer')}${
                   p.customFolders.length
                     ? `<div class="pills ticked">${p.customFolders
-                        .map((f) => `<button type="button" class="pill" data-act="toggle-folder" data-id="${p.id}" data-name="${esc(f)}" aria-pressed="true" aria-label="Take out of ${esc(f)}">${ICON.check(12)}${esc(f)} ${ICON.x}</button>`)
+                        .map((f) => `<button type="button" class="pill" data-act="toggle-folder" data-id="${p.id}" data-name="${esc(f)}" aria-pressed="true" aria-label="Take out of ${esc(f)}">${ICON.check(12)}${esc(f)}${copyTag(p, f)} ${ICON.x}</button>`)
                         .join('')}</div>`
                     : ''
                 }`
@@ -719,7 +774,7 @@ function renderViewer(list) {
                   .map((f) => {
                     const on = inFolder(p, f);
                     return `<button type="button" class="box" data-act="toggle-folder" data-id="${p.id}" data-name="${esc(f)}" aria-pressed="${on}">
-                      <span class="tick">${on ? ICON.check(12) : ''}</span><span class="label">${esc(f)}</span></button>`;
+                      <span class="tick">${on ? ICON.check(12) : ''}</span><span class="label">${esc(f)}${on && p.enhanced ? `<small class="copy-version">${copyVersion(p, f)}</small>` : ''}</span></button>`;
                   })
                   .join('')}</div>`
               : '<p class="note">Add a custom folder above to start sorting.</p>'
@@ -760,6 +815,7 @@ function renderViewer(list) {
             <span class="c">${plural(enhancedCount, 'photo', 'photos')} marked for restoration so far</span>
           </span>
         </button>
+        ${p.enhance && p.enhanced && p.restoreVersion ? `<p class="note">Marked on the <strong>${p.restoreVersion}</strong> version. To change that, untick it, switch versions and tick it again.</p>` : ''}
         ${p.enhance ? `<label class="field restore-note">What needs restoring?<textarea data-field="restore_note" rows="3" maxlength="500" placeholder="The tear in the top corner, the faded colours, the stain on Grandma's dress…">${esc(p.restore_note)}</textarea></label>` : ''}
       </aside>
     </div>
@@ -767,7 +823,7 @@ function renderViewer(list) {
       ${list
         .map(
           (x) => `<button type="button" data-act="open" data-id="${x.id}" aria-label="Go to ${esc(x.filename)}${x.customFolders.length ? ' (in a custom folder)' : ''}" aria-current="${x.id === p.id}">
-            <img src="${esc(x.thumb)}" alt="" loading="lazy" decoding="async" class="r${x.rotation}">
+            <img src="${esc(thumbOf(x))}" alt="" loading="lazy" decoding="async" class="r${x.rotation}">
             ${x.customFolders.length ? `<span class="filed">${ICON.check(10)}</span>` : ''}
           </button>`
         )
@@ -782,56 +838,81 @@ function openDownload() {
     scanned: new Set(S.sources.map((f) => f.name)),
     custom: new Set(S.custom),
     raw: S.raw.files > 0,
+    original: true,
+    enhanced: hasVersions(),
     started: false,
     parts: null, // [{ number, files, bytes, started }] once a big download is split
     qs: '',
   };
 }
 
+// What the ticked choices add up to. Scanned folders come in the ticked
+// versions; custom folders hold the enhanced version when there is one.
 function downloadTotals() {
-  const sum = (list) => list.reduce((t, p) => t + (p.bytes || 0), 0);
+  const d = S.dl;
   let bytes = 0;
   let photos = 0;
-  for (const name of S.dl.scanned) {
-    const list = S.photos.filter((p) => p.folder === name);
-    bytes += sum(list);
-    photos += list.length;
+  let missing = 0; // photos in ticked folders that only come as an original, which isn't ticked
+  for (const name of d.scanned) {
+    for (const p of S.photos.filter((x) => x.folder === name)) {
+      if (d.original) {
+        bytes += p.bytes || 0;
+        photos++;
+      }
+      if (d.enhanced && p.enhanced) {
+        bytes += p.enhanced.bytes || 0;
+        photos++;
+      }
+      if (!d.original && !p.enhanced) missing++;
+    }
   }
-  for (const name of S.dl.custom) {
-    const list = S.photos.filter((p) => inFolder(p, name));
-    bytes += sum(list);
-    photos += list.length;
+  for (const name of d.custom) {
+    for (const p of S.photos.filter((x) => inFolder(x, name))) {
+      bytes += (p.enhanced ? p.enhanced.bytes : p.bytes) || 0;
+      photos++;
+    }
   }
-  if (S.dl.raw) bytes += S.raw.bytes;
-  return { bytes, photos, any: photos > 0 || (S.dl.raw && S.raw.files > 0) };
+  if (d.raw) bytes += S.raw.bytes;
+  return { bytes, photos, missing, any: photos > 0 || (d.raw && S.raw.files > 0) };
 }
 
 function renderDownload() {
   const d = S.dl;
-  const sizeOf = (list) => fmtBytes(list.reduce((t, p) => t + (p.bytes || 0), 0));
-  const box = (kind, name, label, on, extra) => `<button type="button" class="box" data-act="dl-toggle" data-kind="${kind}" ${name != null ? `data-name="${esc(name)}"` : ''} aria-pressed="${on}">
+  const sizeOf = (list, pick = (p) => p.bytes) => fmtBytes(list.reduce((t, p) => t + (pick(p) || 0), 0));
+  const box = (kind, name, label, on, extra, wide = false) => `<button type="button" class="box${wide ? ' box-wide' : ''}" data-act="dl-toggle" data-kind="${kind}" ${name != null ? `data-name="${esc(name)}"` : ''} aria-pressed="${on}">
       <span class="tick">${on ? ICON.check(12) : ''}</span><span class="label">${esc(label)}</span><span class="size">${extra}</span></button>`;
   const scanned = S.sources
     .map((f) => {
       const list = S.photos.filter((p) => p.folder === f.name);
-      return box('scanned', f.name, f.name, d.scanned.has(f.name), `${list.length} · ${sizeOf(list)}`);
+      return box('scanned', f.name, f.name, d.scanned.has(f.name), plural(list.length, 'photo', 'photos'));
     })
     .join('');
   const custom = S.custom
     .map((name) => {
       const list = S.photos.filter((p) => inFolder(p, name));
-      return box('custom', name, name, d.custom.has(name), `${list.length} · ${sizeOf(list)}`);
+      return box('custom', name, name, d.custom.has(name), `${list.length} · ${sizeOf(list, (p) => (p.enhanced ? p.enhanced.bytes : p.bytes))}`);
     })
     .join('');
+  const withEnhanced = S.photos.filter((p) => p.enhanced);
+  const versions = hasVersions()
+    ? `<fieldset><legend>Versions</legend><div class="boxes">
+        ${box('enhanced', null, 'Enhanced', d.enhanced, `colour-corrected · ${plural(withEnhanced.length, 'photo', 'photos')} · ${sizeOf(withEnhanced, (p) => p.enhanced.bytes)}`, true)}
+        ${box('original', null, 'Original', d.original, `as scanned · ${plural(S.photos.length, 'photo', 'photos')} · ${sizeOf(S.photos)}`, true)}
+      </div></fieldset>`
+    : '';
   const t = downloadTotals();
   return `<section class="download" aria-labelledby="dl-title">
       <h2 id="dl-title" class="serif">Download your photos</h2>
-      <p class="lead">Choose what to include. It comes as a zip file, or as a few zip files of about 2 GB each for a big download. The year, place, event, people and caption you added are written into each enhanced photo, so other photo apps can show and search them.</p>
-      <fieldset><legend>Enhanced photos, by scanned folder</legend><div class="boxes">${scanned}</div></fieldset>
+      <p class="lead">Choose what to include. It comes as a zip file, or as a few zip files of about 2 GB each for a big download. ${
+        hasVersions() ? 'Each version comes in its own folder (Enhanced and Original). ' : ''
+      }The year, place, event, people and caption you added are written into each photo, so other photo apps can show and search them.</p>
+      ${versions}
+      <fieldset><legend>${hasVersions() ? 'Scanned folders' : 'Photos, by scanned folder'}</legend><div class="boxes">${scanned}</div></fieldset>
+      ${t.missing ? `<p class="note">${plural(t.missing, 'photo', 'photos')} in the folders you chose ${t.missing === 1 ? 'has' : 'have'} no enhanced version. Tick Original to include ${t.missing === 1 ? 'it' : 'them'}.</p>` : ''}
       ${custom ? `<fieldset><legend>Your custom folders</legend><div class="boxes">${custom}</div></fieldset>` : ''}
       ${
         S.raw.files
-          ? `<fieldset><legend>Raw scans</legend><div class="boxes">${box('raw', null, 'Raw scans, exactly as scanned', d.raw, `${plural(S.raw.files, 'file', 'files')} · ${fmtBytes(S.raw.bytes)}`).replace('class="box"', 'class="box box-wide"')}</div></fieldset>`
+          ? `<fieldset><legend>Raw files</legend><div class="boxes">${box('raw', null, 'Raw files, straight from the scanner or camera', d.raw, `${plural(S.raw.files, 'file', 'files')} · ${fmtBytes(S.raw.bytes)}`, true)}</div></fieldset>`
           : ''
       }
       <div class="row">
@@ -892,6 +973,8 @@ async function startDownload() {
   }
   const qs = new URLSearchParams();
   if (S.dl.raw) qs.append('raw', '1');
+  qs.append('original', S.dl.original ? '1' : '0');
+  qs.append('enhanced', S.dl.enhanced ? '1' : '0');
   for (const n of S.dl.scanned) qs.append('scanned', n);
   for (const n of S.dl.custom) qs.append('custom', n);
   S.dl.qs = qs.toString();
@@ -951,7 +1034,7 @@ function renderCollage() {
   for (let i = 0; i < count; i++) picks.push(all[Math.floor(((i + 0.5) * all.length) / count)]);
   return `<div class="collage n${count}" aria-hidden="true">${picks
     .map(
-      (p) => `<span class="print"><span class="print-img"><img src="${esc(p.thumb)}" alt="" decoding="async" class="r${p.rotation}"></span></span>`,
+      (p) => `<span class="print"><span class="print-img"><img src="${esc(thumbOf(p))}" alt="" decoding="async" class="r${p.rotation}"></span></span>`,
     )
     .join('')}</div>`;
 }
@@ -964,7 +1047,7 @@ function renderWelcome() {
       <div class="welcome-thanks">
         <p class="eyebrow">Welcome to your photo gallery</p>
         <h2 id="welcome-title" class="serif">Thank you for trusting us with your memories</h2>
-        <p class="lead">All ${plural(n, 'photo has', 'photos have')} been carefully scanned and enhanced here in Ottawa. It's been a joy bringing them back to life, and we hope you enjoy reliving every one.</p>
+        <p class="lead">All ${plural(n, 'photo has', 'photos have')} been carefully scanned${hasVersions() ? ' and enhanced' : ''} here in Ottawa. It's been a joy bringing them back to life, and we hope you enjoy reliving every one.</p>
         <p class="signoff">Jason, Family Preserves</p>
       </div>
       <p class="welcome-intro">Here's what you can do in your gallery.</p>
@@ -972,7 +1055,7 @@ function renderWelcome() {
         <li>
           <span class="icon">${WELCOME_ICON.look}</span>
           <div><h3>Look through your photos</h3>
-          <p>They're in the same albums and boxes you gave us${backs ? ', and photos with something on the back show both sides' : ''}. You can turn any photo the right way up.</p></div>
+          <p>They're in the same albums and boxes you gave us${backs ? ', and photos with something on the back show both sides' : ''}. You can turn any photo the right way up.${hasVersions() ? ' Switch between <strong>Enhanced</strong> and <strong>Original</strong> above the photos to compare.' : ''}</p></div>
         </li>
         <li>
           <span class="icon">${WELCOME_ICON.sort}</span>
@@ -983,7 +1066,7 @@ function renderWelcome() {
         <li>
           <span class="icon">${WELCOME_ICON.save}</span>
           <div><h3>Download them</h3>
-          <p>Get everything in one zip file: the enhanced photos, your custom folders${S.raw.files ? ' and the original raw scans' : ''}. The details you add are saved inside each photo, so other photo apps can show and search them.</p></div>
+          <p>Get everything in one zip file: ${hasVersions() ? 'the enhanced and original photos' : 'your photos'}, your custom folders${S.raw.files ? ' and the raw files' : ''}. The details you add are saved inside each photo, so other photo apps can show and search them.</p></div>
         </li>
       </ol>
       <div class="welcome-actions">
@@ -1015,6 +1098,14 @@ function renderMain() {
     <div class="toolbar">
       <h2>${esc(viewTitle())} · ${list.length}</h2>
       <div class="toolbar-right">
+        ${
+          hasVersions() && !inCopyView()
+            ? `<div class="segmented versions" role="group" aria-label="Which version to show">
+          <button type="button" data-act="version-enhanced" aria-pressed="${S.version === 'enhanced'}">Enhanced</button>
+          <button type="button" data-act="version-original" aria-pressed="${S.version === 'original'}">Original</button>
+        </div>`
+            : ''
+        }
         <div class="segmented" role="group" aria-label="View">
           <button type="button" data-act="mode-photo" aria-pressed="${S.mode === 'photo'}">One at a time</button>
           <button type="button" data-act="mode-grid" aria-pressed="${S.mode === 'grid'}">Grid</button>
@@ -1105,6 +1196,8 @@ document.addEventListener('click', (e) => {
     case 'only-unfiled': S.onlyUnfiled = !S.onlyUnfiled; S.openId = null; break;
     case 'mode-photo': S.mode = 'photo'; break;
     case 'mode-grid': S.mode = 'grid'; break;
+    case 'version-enhanced': setVersion('enhanced'); break;
+    case 'version-original': setVersion('original'); break;
     case 'open':
       // From the grid, jump up to the big photo. From the filmstrip, stay put.
       if (S.mode === 'grid') window.scrollTo({ top: $('main').offsetTop - 80 });
@@ -1120,7 +1213,7 @@ document.addEventListener('click', (e) => {
     case 'rotate': rotate(photo, t.dataset.side, Number(t.dataset.dir)); break;
     case 'dl-toggle': {
       const k = t.dataset.kind;
-      if (k === 'raw') S.dl.raw = !S.dl.raw;
+      if (k === 'raw' || k === 'original' || k === 'enhanced') S.dl[k] = !S.dl[k];
       else {
         const set = k === 'scanned' ? S.dl.scanned : S.dl.custom;
         if (set.has(name)) set.delete(name);
@@ -1270,6 +1363,8 @@ async function load({ keepPlace = false } = {}) {
   S.maxCustom = data.maxCustomFolders;
   S.photos = data.photos;
   S.raw = data.raw || { files: 0, bytes: 0 };
+  S.enhanced = data.enhanced || { files: 0, bytes: 0 };
+  S.version = savedVersion();
   byId.clear();
   for (const p of S.photos) byId.set(p.id, p);
   // Changes not yet on the server (from this visit, or kept on this device

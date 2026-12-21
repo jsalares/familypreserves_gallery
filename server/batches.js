@@ -2,7 +2,7 @@
 //
 // The browser sends each file of the chosen folders to the server, which
 // keeps them in DATA_DIR/staging/<batch>/ exactly as laid out on the PC
-// ("Album 3/scan001.jpg", "Album 3/raw/scan001.tif"). When the browser says
+// ("Album 3/scan001.jpg", "Album 3/Enhanced/scan001.jpg", "Album 3/raw/scan001.tif"). When the browser says
 // it's finished, the server runs the same code as the upload tool on that
 // folder (thumbnails, backs, raw scans, skipping anything already uploaded),
 // then deletes the staged copy.
@@ -95,7 +95,9 @@ export function createBatches({ dataDir, galleryUrl, adminToken }) {
     },
 
     // Runs in the background; the page polls get(id) for progress.
-    finish(id) {
+    // skipEnhanced: the page left the Enhanced folders out on purpose, so
+    // enhanced versions uploaded earlier are kept.
+    finish(id, { skipEnhanced = false } = {}) {
       const b = batches.get(id);
       if (!b) throw new Error('That upload has expired. Start again.');
       if (b.status !== 'receiving') return view(b);
@@ -105,7 +107,7 @@ export function createBatches({ dataDir, galleryUrl, adminToken }) {
         for (const l of String(line).split('\n')) if (l.trim()) b.log.push(l);
         if (b.log.length > LOG_LINES) b.log.splice(0, b.log.length - LOG_LINES);
       };
-      uploadOrder({ dir: b.dir, order: b.code, galleryUrl, adminToken, log, progress: (p) => (b.progress = p) })
+      uploadOrder({ dir: b.dir, order: b.code, galleryUrl, adminToken, log, progress: (p) => (b.progress = p), skipEnhanced })
         .then((r) => {
           b.result = {
             uploaded: r.uploaded,

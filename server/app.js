@@ -196,7 +196,8 @@ export function createApp(config) {
   });
 
   // Record uploaded photos. Safe to repeat: a photo is matched by its scanned
-  // folder and filename. A photo may carry its back scan.
+  // folder and filename. A photo may carry its back scan and an enhanced
+  // version (enhanced: null removes one; leaving it out keeps it).
   admin.post('/orders/:code/photos', (req, res) => {
     const order = findOrder(req, res);
     if (!order) return;
@@ -230,6 +231,8 @@ export function createApp(config) {
           if (!folder || folder.length > 200) throw new Error('Each photo needs a folder.');
           const front = side(p, 'Each photo');
           const back = p.back ? side(p.back, `The back of ${front.filename}`) : null;
+          // undefined: the upload left enhanced versions out, so keep any we have.
+          const enhanced = p.enhanced === undefined ? undefined : p.enhanced ? side(p.enhanced, `The enhanced version of ${front.filename}`) : null;
           let sf = q.sourceFolder.get(order.id, folder);
           if (!sf) sf = { id: q.insertSourceFolder.run(order.id, folder).lastInsertRowid };
           const { id } = q.upsertPhoto.get({ order_id: order.id, source_folder_id: sf.id, ...front });
@@ -240,6 +243,8 @@ export function createApp(config) {
             removeStrayBack.run(sf.id, back.filename);
           }
           else q.deleteBack.run(id);
+          if (enhanced) q.upsertEnhanced.run({ photo_id: id, ...enhanced });
+          else if (enhanced === null) q.deleteEnhanced.run(id);
         }
         q.renumber(order.id);
       })();
@@ -287,8 +292,10 @@ export function createApp(config) {
       (SELECT COUNT(*) FROM photos p WHERE p.order_id = o.id AND p.enhance = 1) AS restore,
       (SELECT COUNT(*) FROM custom_folders c WHERE c.order_id = o.id) AS custom_folders,
       (SELECT COUNT(*) FROM raw_files r WHERE r.order_id = o.id) AS raw_files,
+      (SELECT COUNT(*) FROM photo_enhanced e JOIN photos p ON p.id = e.photo_id WHERE p.order_id = o.id) AS enhanced,
       (SELECT COALESCE(SUM(p.bytes), 0) FROM photos p WHERE p.order_id = o.id)
         + (SELECT COALESCE(SUM(b.bytes), 0) FROM photo_backs b JOIN photos p ON p.id = b.photo_id WHERE p.order_id = o.id)
+        + (SELECT COALESCE(SUM(e.bytes), 0) FROM photo_enhanced e JOIN photos p ON p.id = e.photo_id WHERE p.order_id = o.id)
         + (SELECT COALESCE(SUM(r.bytes), 0) FROM raw_files r WHERE r.order_id = o.id) AS bytes
     FROM orders o ORDER BY o.created_at DESC, o.id DESC
   `);
@@ -306,11 +313,15 @@ export function createApp(config) {
     SELECT enhanced_key AS a, screen_key AS b, thumb_key AS c FROM photos WHERE source_folder_id = ?
     UNION ALL
     SELECT bk.enhanced_key, bk.screen_key, bk.thumb_key FROM photo_backs bk JOIN photos p ON p.id = bk.photo_id WHERE p.source_folder_id = ?
+    UNION ALL
+    SELECT e.file_key, e.screen_key, e.thumb_key FROM photo_enhanced e JOIN photos p ON p.id = e.photo_id WHERE p.source_folder_id = ?
   `);
   const keysInOrder = db.prepare(`
     SELECT enhanced_key AS a, screen_key AS b, thumb_key AS c FROM photos WHERE order_id = ?
     UNION ALL
     SELECT bk.enhanced_key, bk.screen_key, bk.thumb_key FROM photo_backs bk JOIN photos p ON p.id = bk.photo_id WHERE p.order_id = ?
+    UNION ALL
+    SELECT e.file_key, e.screen_key, e.thumb_key FROM photo_enhanced e JOIN photos p ON p.id = e.photo_id WHERE p.order_id = ?
     UNION ALL
     SELECT key, NULL, NULL FROM raw_files WHERE order_id = ?
   `);
@@ -328,6 +339,7 @@ export function createApp(config) {
     restore: o.restore,
     customFolders: o.custom_folders,
     rawFiles: o.raw_files,
+    enhanced: o.enhanced,
     bytes: o.bytes,
     folders: folderStats.all(o.id).map((f) => ({ name: f.name, photos: f.photos })),
   });
@@ -394,7 +406,7 @@ export function createApp(config) {
   });
   admin.post('/batches/:id/finish', (req, res) => {
     try {
-      res.json(batches.finish(req.params.id));
+      res.json(batches.finish(req.params.id, { skipEnhanced: req.body?.skipEnhanced === true }));
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
@@ -443,22 +455,25 @@ export function createApp(config) {
           caption: p.caption || '',
           year: p.year || '',
           restoreNote: p.restore_note || '',
+          // The version the customer was looking at when they asked (null: not known).
+          restoreVersion: p.enh_file_key ? p.restore_version || null : 'original',
+          hasEnhanced: Boolean(p.enh_file_key),
           rotation: p.rotation,
-          thumb: await storage.viewUrl(p.thumb_key),
+          thumb: await storage.viewUrl(p.restore_version === 'enhanced' && p.enh_thumb_key ? p.enh_thumb_key : p.thumb_key),
           back: p.back ? { filename: p.back.filename, rotation: p.back.rotation, thumb: await storage.viewUrl(p.back_thumb_key) } : null,
         }))
       ),
     });
   });
 
-  // All marked photos in one zip: the enhanced files (details written in,
-  // as the customer would get them) and their raw scans.
+  // All marked photos in one zip: the original and enhanced files (details
+  // written in, as the customer would get them) and their raw scans.
   admin.get('/orders/:code/restore/download', async (req, res) => {
     const order = findOrder(req, res);
     if (!order) return;
     const { photos, rawFiles } = markedForRestore(order);
     if (!photos.length) return res.status(400).json({ error: 'No photos are marked Restore.' });
-    const parts = { raw: true, scanned: new Set(photos.map((p) => p.folder)), custom: new Set() };
+    const parts = { raw: true, original: true, enhanced: true, scanned: new Set(photos.map((p) => p.folder)), custom: new Set() };
     const plan = planDownload({ order: { ...order, title: `${order.title} - Restore` }, photos, rawFiles, parts });
     const filename = `${plan.root}.zip`;
     res.set({
@@ -469,13 +484,14 @@ export function createApp(config) {
     await sendZip({ res, storage, plan });
   });
 
-  // One marked photo on its own: ?side=back for its back.
+  // One marked photo on its own: ?side=back for its back, ?side=enhanced
+  // for its enhanced version.
   admin.get('/orders/:code/photos/:id/file', async (req, res) => {
     const order = findOrder(req, res);
     if (!order) return;
     const photo = photosForDownload(order).find((p) => p.id === Number(req.params.id));
-    const side = req.query.side === 'back' ? 'back' : 'front';
-    if (!photo || (side === 'back' && !photo.back)) return res.status(404).json({ error: 'That photo could not be found.' });
+    const side = ['back', 'enhanced'].includes(req.query.side) ? req.query.side : 'front';
+    if (!photo || (side !== 'front' && !photo[side])) return res.status(404).json({ error: 'That photo could not be found.' });
     await sendPhoto({ res, storage, photo, side });
   });
 
@@ -529,11 +545,11 @@ export function createApp(config) {
     const folder = q.sourceFolder.get(order.id, name);
     if (!folder) return res.status(404).json({ error: `No scanned folder called "${name}".` });
     const gone = db.transaction(() => {
-      const keys = flatKeys(keysInFolder.all(folder.id, folder.id));
+      const keys = flatKeys(keysInFolder.all(folder.id, folder.id, folder.id));
       const photos = q.photosInFolder.all(folder.id).length;
       deleteFolderRow.run(folder.id);
       q.renumber(order.id);
-      const still = flatKeys(keysInOrder.all(order.id, order.id, order.id));
+      const still = flatKeys(keysInOrder.all(order.id, order.id, order.id, order.id));
       return { photos, keys: [...keys].filter((k) => !still.has(k)) };
     })();
     try {
@@ -631,7 +647,18 @@ export function createApp(config) {
               screen: await storage.viewUrl(p.back_screen_key),
             }
           : null,
+        enhanced: p.enh_screen_key
+          ? {
+              filename: p.enh_filename,
+              width: p.enh_width,
+              height: p.enh_height,
+              thumb: await storage.viewUrl(p.enh_thumb_key),
+              screen: await storage.viewUrl(p.enh_screen_key),
+              bytes: p.enh_bytes + (p.back_bytes || 0),
+            }
+          : null,
         customFolders: org.foldersByPhoto.get(p.id) || [],
+        copyVersions: org.copyVersions.get(p.id) || {},
         people: org.peopleByPhoto.get(p.id) || [],
         year: p.year || '',
         place: p.place || '',
@@ -640,6 +667,7 @@ export function createApp(config) {
         name: p.name || '',
         enhance: Boolean(p.enhance),
         restore_note: p.restore_note || '',
+        restoreVersion: p.restore_version || null,
         rotation: p.rotation,
         bytes: p.bytes + (p.back_bytes || 0),
       }))
@@ -655,6 +683,7 @@ export function createApp(config) {
       people: org.people,
       maxCustomFolders: MAX_CUSTOM_FOLDERS,
       raw: q.rawTotals.get(order.id),
+      enhanced: q.enhancedTotals.get(order.id),
       photos,
     });
   });
@@ -666,28 +695,40 @@ export function createApp(config) {
       ...p,
       folder: p.source_folder,
       customFolders: org.foldersByPhoto.get(p.id) || [],
+      copyVersions: org.copyVersions.get(p.id) || {},
       people: org.peopleByPhoto.get(p.id) || [],
       back: p.back_enhanced_key
         ? { filename: p.back_filename, enhanced_key: p.back_enhanced_key, rotation: p.back_rotation, bytes: p.back_bytes }
         : null,
+      enhanced: p.enh_file_key ? { filename: p.enh_filename, enhanced_key: p.enh_file_key, bytes: p.enh_bytes } : null,
     }));
   };
 
-  // One photo on its own: ?side=back for its back.
+  // One photo on its own: ?side=back for its back, ?side=enhanced for its
+  // enhanced version.
   app.get('/api/g/:slug/photos/:id/file', async (req, res) => {
     const order = customerOrder(req, res);
     if (!order) return;
     const photo = photosForDownload(order).find((p) => p.id === Number(req.params.id));
-    const side = req.query.side === 'back' ? 'back' : 'front';
-    if (!photo || (side === 'back' && !photo.back)) return res.status(404).json({ error: 'That photo could not be found.' });
+    const side = ['back', 'enhanced'].includes(req.query.side) ? req.query.side : 'front';
+    if (!photo || (side !== 'front' && !photo[side])) return res.status(404).json({ error: 'That photo could not be found.' });
     await sendPhoto({ res, storage, photo, side });
   });
 
-  // What the customer ticked: ?raw=1&scanned=<folder>&custom=<folder>
-  // (repeatable), split into parts of about 2 GB (see splitPlan).
+  // What the customer ticked: ?raw=1&original=1&enhanced=1&scanned=<folder>
+  // &custom=<folder> (folders repeatable), split into parts of about 2 GB
+  // (see splitPlan). original and enhanced say which versions of the scanned
+  // folders to include; with neither, both come.
   const customerDownload = (order, query) => {
     const list = (v) => new Set((Array.isArray(v) ? v : v == null ? [] : [v]).map(String));
-    const parts = { raw: query.raw === '1', scanned: list(query.scanned), custom: list(query.custom) };
+    const either = query.original != null || query.enhanced != null;
+    const parts = {
+      raw: query.raw === '1',
+      original: either ? query.original === '1' : true,
+      enhanced: either ? query.enhanced === '1' : true,
+      scanned: list(query.scanned),
+      custom: list(query.custom),
+    };
     const photos = photosForDownload(order);
     const plan = planDownload({ order, photos, rawFiles: parts.raw ? q.rawFilesForOrder.all(order.id) : [], parts });
     return { plan, parts: splitPlan(plan, config.zipPartBytes) };
