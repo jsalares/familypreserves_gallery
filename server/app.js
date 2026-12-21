@@ -326,6 +326,16 @@ export function createApp(config) {
     SELECT key, NULL, NULL FROM raw_files WHERE order_id = ?
   `);
   const flatKeys = (rows) => new Set(rows.flatMap((r) => [r.a, r.b, r.c]).filter(Boolean));
+  const deleteRawRow = db.prepare('DELETE FROM raw_files WHERE id = ?');
+  const deleteRawRows = db.prepare('DELETE FROM raw_files WHERE order_id = ?');
+  // The scanned folder a raw file belongs to, named the way the upload tool
+  // names folders: "Album 1/raw/x.tif" -> "Album 1", "Box/Sub/Raw/x" ->
+  // "Box - Sub". Raw folders at the top of the order belong to no one folder ("").
+  const rawFolderOf = (p) => {
+    const parts = p.split('/');
+    const i = parts.findIndex((s) => /^raw$/i.test(s));
+    return parts.slice(0, Math.max(0, i)).filter((s) => !/^(originals?|enhanced)$/i.test(s)).join(' - ');
+  };
 
   const describeOrder = (o) => ({
     code: o.code,
@@ -549,14 +559,41 @@ export function createApp(config) {
       const photos = q.photosInFolder.all(folder.id).length;
       deleteFolderRow.run(folder.id);
       q.renumber(order.id);
+      // Its raw files go too; once no scanned folders are left, every raw file does.
+      const last = q.sourceFolders.all(order.id).length === 0;
+      const raws = q.rawFilesForOrder.all(order.id).filter((r) => last || rawFolderOf(r.path) === folder.name);
+      for (const r of raws) {
+        deleteRawRow.run(r.id);
+        keys.add(r.key);
+      }
       const still = flatKeys(keysInOrder.all(order.id, order.id, order.id, order.id));
-      return { photos, keys: [...keys].filter((k) => !still.has(k)) };
+      return { photos, raws: raws.length, keys: [...keys].filter((k) => !still.has(k)) };
     })();
     try {
       await storage.remove(gone.keys);
-      res.json({ ok: true, photosDeleted: gone.photos, filesDeleted: gone.keys.length });
+      res.json({ ok: true, photosDeleted: gone.photos, rawDeleted: gone.raws, filesDeleted: gone.keys.length });
     } catch (err) {
       res.status(500).json({ error: `The folder is gone, but some files could not be removed from storage: ${err.message}` });
+    }
+  });
+
+  // Every raw file of an order (the photos stay), for raw files left behind
+  // or not wanted.
+  admin.delete('/orders/:code/raw-files', async (req, res) => {
+    const order = findOrder(req, res);
+    if (!order || !confirmCode(req, res, order)) return;
+    const gone = db.transaction(() => {
+      const keys = new Set(q.rawFilesForOrder.all(order.id).map((r) => r.key));
+      const n = q.rawFilesForOrder.all(order.id).length;
+      deleteRawRows.run(order.id);
+      const still = flatKeys(keysInOrder.all(order.id, order.id, order.id, order.id));
+      return { n, keys: [...keys].filter((k) => !still.has(k)) };
+    })();
+    try {
+      await storage.remove(gone.keys);
+      res.json({ ok: true, rawDeleted: gone.n, filesDeleted: gone.keys.length });
+    } catch (err) {
+      res.status(500).json({ error: `The raw files are gone from the gallery, but some could not be removed from storage: ${err.message}` });
     }
   });
 

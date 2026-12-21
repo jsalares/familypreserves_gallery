@@ -981,3 +981,30 @@ test('photos can have an original and an enhanced version; customers get either'
   assert.equal(del.status, 200);
   for (const { file_key } of enhKeys) assert.equal(fs.existsSync(path.join(tmp, 'data', 'files', file_key)), false);
 });
+
+test('deleting a scanned folder deletes its raw files; raw files can be deleted on their own', async () => {
+  const admin = (method, url, body) =>
+    fetch(`${base}/api/admin${url}`, {
+      method,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN_TOKEN}` },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  const rawOf = (code) => db.prepare(`SELECT r.path, r.key FROM raw_files r JOIN orders o ON o.id = r.order_id WHERE o.code = ? ORDER BY r.path`).all(code);
+
+  // FP-8800 has Slides/Raw/DSC0005.ARW; deleting Slides takes it along.
+  const slideRaw = rawOf('FP-8800');
+  assert.deepEqual(slideRaw.map((r) => r.path), ['Slides/Raw/DSC0005.ARW']);
+  const del = await admin('DELETE', '/orders/FP-8800/folders', { confirm: 'FP-8800', folder: 'Slides' });
+  assert.equal((await del.json()).rawDeleted, 1);
+  assert.deepEqual(rawOf('FP-8800'), []);
+  assert.equal(fs.existsSync(path.join(tmp, 'data', 'files', slideRaw[0].key)), false);
+
+  // FP-3000: raw files in Album 1 and at the top of the order (RAW/Box).
+  assert.equal(rawOf('FP-3000').length, 3);
+  assert.equal((await admin('DELETE', '/orders/FP-3000/raw-files', { confirm: 'nope' })).status, 400);
+  const all = await admin('DELETE', '/orders/FP-3000/raw-files', { confirm: 'FP-3000' });
+  assert.equal((await all.json()).rawDeleted, 3);
+  assert.deepEqual(rawOf('FP-3000'), []);
+  const photos = db.prepare(`SELECT COUNT(*) AS n FROM photos p JOIN orders o ON o.id = p.order_id WHERE o.code = 'FP-3000'`).get().n;
+  assert.ok(photos > 0, 'the photos stay');
+});

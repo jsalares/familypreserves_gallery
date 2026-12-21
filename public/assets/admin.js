@@ -95,8 +95,10 @@ function renderConfirm(o, u) {
     c.kind === 'order'
       ? `Delete <strong>${esc(o.title)}</strong> with all ${plural(o.photos, 'photo', 'photos')}, ${plural(o.rawFiles, 'raw file', 'raw files')} and the customer's folders and details? The files are removed from storage. This can't be undone.`
       : c.kind === 'folder'
-        ? `Delete the scanned folder <strong>${esc(c.folder)}</strong> and its ${plural(c.photos, 'photo', 'photos')}? They also leave any custom folders the customer put them in. This can't be undone.`
-        : `Give ${esc(o.code)} a new access code? The current code stops working right away.`;
+        ? `Delete the scanned folder <strong>${esc(c.folder)}</strong> and its ${plural(c.photos, 'photo', 'photos')} (with their enhanced versions and raw files)? They also leave any custom folders the customer put them in. This can't be undone.`
+        : c.kind === 'raw'
+          ? `Delete all ${plural(o.rawFiles, 'raw file', 'raw files')} of this gallery? The photos stay. Customers can no longer download raw files. This can't be undone.`
+          : `Give ${esc(o.code)} a new access code? The current code stops working right away.`;
   const typed = c.kind !== 'code';
   return `<div class="confirm" role="alertdialog" aria-label="Confirm">
       <p>${what}</p>
@@ -219,7 +221,7 @@ function renderOrder(o) {
       ${u.msg ? `<p class="ok" role="status">${esc(u.msg)}</p>` : ''}
       ${u.err ? `<p class="error" role="alert">${esc(u.err)}</p>` : ''}
       ${renderConfirm(o, u)}
-      ${u.confirm ? '' : `<div class="actions end"><button type="button" class="btn-plain danger" data-act="ask-order" data-code="${code}">Delete gallery</button></div>`}
+      ${u.confirm ? '' : `<div class="actions end">${o.rawFiles ? `<button type="button" class="btn-plain danger" data-act="ask-raw" data-code="${code}">Delete raw files</button>` : ''}<button type="button" class="btn-plain danger" data-act="ask-order" data-code="${code}">Delete gallery</button></div>`}
     </article>`;
 }
 
@@ -287,8 +289,13 @@ async function confirmed(code) {
         S.flash = `Deleted ${order(code).title} (${code}) and ${plural(out.filesDeleted, 'stored file', 'stored files')}.`;
         S.data.orders = S.data.orders.filter((o) => o.code !== code);
       } else {
-        const out = await api('DELETE', `${path}/folders`, { confirm: code, folder: c.folder });
-        u.msg = `Deleted ${c.folder}: ${plural(out.photosDeleted, 'photo', 'photos')}.`;
+        if (c.kind === 'raw') {
+          const out = await api('DELETE', `${path}/raw-files`, { confirm: code });
+          u.msg = `Deleted ${plural(out.rawDeleted, 'raw file', 'raw files')}.`;
+        } else {
+          const out = await api('DELETE', `${path}/folders`, { confirm: code, folder: c.folder });
+          u.msg = `Deleted ${c.folder}: ${plural(out.photosDeleted, 'photo', 'photos')}${out.rawDeleted ? ` and ${plural(out.rawDeleted, 'raw file', 'raw files')}` : ''}.`;
+        }
         await load();
       }
       u.confirm = null;
@@ -351,6 +358,7 @@ if ($('orders')) {
         break;
       case 'ask-code': u.confirm = { kind: 'code' }; u.err = ''; break;
       case 'ask-order': u.confirm = { kind: 'order' }; u.err = ''; break;
+      case 'ask-raw': u.confirm = { kind: 'raw' }; u.err = ''; break;
       case 'ask-folder':
         u.confirm = { kind: 'folder', folder: t.dataset.folder, photos: Number(t.dataset.photos) };
         u.err = '';
