@@ -148,6 +148,11 @@ export const MIGRATIONS = [
   `
   ALTER TABLE photo_custom_folders ADD COLUMN version TEXT;
   `,
+  // 8: which version the customer was looking at when they ticked "Restore
+  // this photo" ('original' or 'enhanced'; NULL before this).
+  `
+  ALTER TABLE photos ADD COLUMN restore_version TEXT;
+  `,
 ];
 
 export function openDb(dataDir) {

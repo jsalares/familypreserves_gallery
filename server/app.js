@@ -455,8 +455,11 @@ export function createApp(config) {
           caption: p.caption || '',
           year: p.year || '',
           restoreNote: p.restore_note || '',
+          // The version the customer was looking at when they asked (null: not known).
+          restoreVersion: p.enh_file_key ? p.restore_version || null : 'original',
+          hasEnhanced: Boolean(p.enh_file_key),
           rotation: p.rotation,
-          thumb: await storage.viewUrl(p.thumb_key),
+          thumb: await storage.viewUrl(p.restore_version === 'enhanced' && p.enh_thumb_key ? p.enh_thumb_key : p.thumb_key),
           back: p.back ? { filename: p.back.filename, rotation: p.back.rotation, thumb: await storage.viewUrl(p.back_thumb_key) } : null,
         }))
       ),
@@ -664,6 +667,7 @@ export function createApp(config) {
         name: p.name || '',
         enhance: Boolean(p.enhance),
         restore_note: p.restore_note || '',
+        restoreVersion: p.restore_version || null,
         rotation: p.rotation,
         bytes: p.bytes + (p.back_bytes || 0),
       }))

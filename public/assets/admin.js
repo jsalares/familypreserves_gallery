@@ -125,7 +125,7 @@ function renderRestore(o, u) {
       const src = side === 'back' ? p.back : p;
       const label = side === 'back' ? 'Back' : p.back ? 'Front' : 'Download';
       return `<figure>
-          <a href="${base}/photos/${p.id}/file${side === 'back' ? '?side=back' : ''}" download title="Download ${esc(src.filename)}">
+          <a href="${base}/photos/${p.id}/file${side === 'back' ? '?side=back' : p.restoreVersion === 'enhanced' ? '?side=enhanced' : ''}" download title="Download ${esc(src.filename)}">
             <img src="${esc(src.thumb)}" alt="${esc(src.filename)}" loading="lazy" class="r${src.rotation || 0}"></a>
           <figcaption>${label}</figcaption>
         </figure>`;
@@ -141,6 +141,7 @@ function renderRestore(o, u) {
             <div class="info">
               <strong>${esc(p.filename)}</strong>
               <span>${esc(p.folder)}${p.name ? ` · customer calls it “${esc(p.name)}”` : ''}</span>
+              ${p.hasEnhanced ? `<span class="restore-version">${p.restoreVersion ? `Restore the <strong>${p.restoreVersion}</strong> version` : 'Version not recorded (marked before versions)'}</span>` : ''}
               ${p.restoreNote ? `<span class="note-restore">Restore: ${esc(p.restoreNote)}</span>` : '<span class="note-restore none">No restore note</span>'}
               ${p.year || p.caption ? `<span class="cap">${esc([p.year, p.caption].filter(Boolean).join(' · '))}</span>` : ''}
             </div>

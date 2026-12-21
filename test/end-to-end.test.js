@@ -907,6 +907,25 @@ test('photos can have an original and an enhanced version; customers get either'
   const reloaded = await load();
   assert.deepEqual(reloaded.photos.find((p) => p.filename === 'Photo_0002.jpg').copyVersions, { Best: 'original' });
   assert.deepEqual(reloaded.photos.find((p) => p.id === p1.id).copyVersions, {});
+
+  // Restore requests say which version the customer was looking at.
+  await fetch(`${base}/api/g/${slug}/changes`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: ck },
+    body: JSON.stringify({
+      changes: [
+        { op: 'photo.enhance', photoId: p1.id, on: true, version: 'enhanced' },
+        { op: 'photo.enhance', photoId: byName['Box 1/Photo_0002.jpg'].id, on: true }, // an older page: not known
+        { op: 'photo.enhance', photoId: byName['Slides/DSC0005.jpg'].id, on: true, version: 'original' },
+      ],
+    }),
+  });
+  const restore = await (await fetch(`${base}/api/admin/orders/FP-8800/restore`, { headers: { authorization: `Bearer ${ADMIN_TOKEN}` } })).json();
+  assert.deepEqual(
+    restore.photos.map((p) => [p.filename, p.restoreVersion]),
+    [['Photo_0001.jpg', 'enhanced'], ['Photo_0002.jpg', null], ['DSC0005.jpg', 'original']]
+  );
+  assert.equal((await load()).photos.find((p) => p.id === p1.id).restoreVersion, 'enhanced');
   const zipOf = async (qs) => {
     const res = await fetch(`${base}/api/g/${slug}/download?${qs}`, { headers: { cookie: ck } });
     assert.equal(res.status, 200);

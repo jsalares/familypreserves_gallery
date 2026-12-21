@@ -40,7 +40,8 @@ export function createChangeHandler(db) {
     insertPerson: db.prepare('INSERT INTO people (order_id, name) VALUES (?, ?)'),
     tag: db.prepare('INSERT OR IGNORE INTO photo_people (photo_id, person_id) VALUES (?, ?)'),
     untag: db.prepare('DELETE FROM photo_people WHERE photo_id = ? AND person_id = ?'),
-    enhance: db.prepare('UPDATE photos SET enhance = ? WHERE id = ? AND order_id = ?'),
+    // A change without a version (sent by an older page) keeps the one saved.
+    enhance: db.prepare('UPDATE photos SET enhance = ?, restore_version = COALESCE(?, restore_version) WHERE id = ? AND order_id = ?'),
     rotateFront: db.prepare('UPDATE photos SET rotation = ? WHERE id = ? AND order_id = ?'),
     rotateBack: db.prepare('UPDATE photo_backs SET rotation = ? WHERE photo_id = ?'),
     field: Object.fromEntries(
@@ -124,7 +125,9 @@ export function createChangeHandler(db) {
         return;
       }
       case 'photo.enhance':
-        st.enhance.run(c.on ? 1 : 0, needPhoto(orderId, c.photoId), orderId);
+        // version: the one on screen when they ticked it, so Jason knows which to restore.
+        if (c.version != null && !['original', 'enhanced'].includes(c.version)) throw new ChangeError('Unknown photo version.');
+        st.enhance.run(c.on ? 1 : 0, c.on ? (c.version ?? null) : null, needPhoto(orderId, c.photoId), orderId);
         return;
       default:
         throw new ChangeError('Unknown change.');

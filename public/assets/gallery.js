@@ -292,6 +292,7 @@ function applyLocal(c) {
       return;
     case 'photo.enhance':
       if (photo) photo.enhance = Boolean(c.on);
+      if (photo && c.on && c.version) photo.restoreVersion = c.version;
       return;
     case 'photo.rotate': {
       const target = c.side === 'back' ? photo?.back : photo;
@@ -324,7 +325,7 @@ function inverseOf(c) {
     case 'photo.field':
       return photo ? [{ ...c, value: photo[c.field] || '' }] : [];
     case 'photo.enhance':
-      return photo ? [{ ...c, on: photo.enhance }] : [];
+      return photo ? [{ ...c, on: photo.enhance, ...(photo.restoreVersion ? { version: photo.restoreVersion } : {}) }] : [];
     case 'photo.rotate': {
       const target = c.side === 'back' ? photo?.back : photo;
       return target ? [{ ...c, degrees: target.rotation }] : [];
@@ -482,7 +483,10 @@ function rotate(photo, side, dir) {
 }
 
 function toggleEnhance(photo) {
-  act(photo.enhance ? 'untick Restore' : 'tick Restore', [{ op: 'photo.enhance', photoId: photo.id, on: !photo.enhance }]);
+  const change = { op: 'photo.enhance', photoId: photo.id, on: !photo.enhance };
+  // Which version they want restored: the one on screen.
+  if (change.on) change.version = showsEnhanced(photo) ? 'enhanced' : 'original';
+  act(photo.enhance ? 'untick Restore' : 'tick Restore', [change]);
 }
 
 // --------------------------------------------------------------- rendering
@@ -811,6 +815,7 @@ function renderViewer(list) {
             <span class="c">${plural(enhancedCount, 'photo', 'photos')} marked for restoration so far</span>
           </span>
         </button>
+        ${p.enhance && p.enhanced && p.restoreVersion ? `<p class="note">Marked on the <strong>${p.restoreVersion}</strong> version. To change that, untick it, switch versions and tick it again.</p>` : ''}
         ${p.enhance ? `<label class="field restore-note">What needs restoring?<textarea data-field="restore_note" rows="3" maxlength="500" placeholder="The tear in the top corner, the faded colours, the stain on Grandma's dress…">${esc(p.restore_note)}</textarea></label>` : ''}
       </aside>
     </div>
