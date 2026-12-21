@@ -2,13 +2,14 @@
 // a time, so even a very large order needs no waiting and little disk space.
 //
 //   FP-1042 The Martin Family Collection/
-//     Enhanced/Album 1/scan001.jpg          (and scan001_b.jpg, the back)
+//     Original/Album 1/scan001.jpg          (and scan001_b.jpg, the back)
+//     Enhanced/Album 1/scan001.jpg          (photos that have an enhanced version)
 //     My custom folders/Christmas/scan001.jpg
-//     Raw scans/Album 1/scan001.tif         exactly as uploaded
+//     Raw/Album 1/scan001.tif               exactly as uploaded
 //
-// Enhanced photos and their copies get the customer's details written into
-// them (date, caption, place, event, people, folders as tags) and their turn
-// applied, using ExifTool. Raw scans are never changed.
+// Original and enhanced photos and their copies get the customer's details
+// written into them (date, caption, place, event, people, folders as tags)
+// and their turn applied, using ExifTool. Raw files are never changed.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -74,19 +75,30 @@ export function tagsFor(photo, { orientation } = {}) {
   return tags;
 }
 
+// One side of a photo: 'front' (the original), 'back', or 'enhanced' (the
+// enhanced version of the front, which takes the front's turn).
+const sourceOf = (photo, side) => (side === 'front' ? photo : photo[side]);
+const rotationOf = (photo, side) => (side === 'back' ? photo.back.rotation : photo.rotation);
+
 // The file name a photo downloads as: the customer's name for it when they
-// gave one (the back gets "_b"), otherwise the scan's own name.
+// gave one (the back gets "_b"), otherwise the scan's own name. The enhanced
+// version has the same name as the original (it sits in its own folder).
 export function downloadName(photo, side = 'front') {
-  const source = side === 'back' ? photo.back : photo;
+  const source = sourceOf(photo, side);
   if (!photo.name) return safeName(source.filename);
   const ext = path.posix.extname(source.filename).toLowerCase();
   return safeName(`${photo.name}${side === 'back' ? '_b' : ''}`) + ext;
 }
 
 // What to put in the zip for the parts the customer ticked.
-//   parts: { raw: bool, scanned: Set<name>, custom: Set<name> }
+//   parts: { raw, original, enhanced: bool, scanned: Set<name>, custom: Set<name> }
+// original and enhanced pick the versions of the scanned folders (both when
+// left out). Custom folders hold the enhanced version when a photo has one.
+// A photo's back goes along with each copy of its front.
 export function planDownload({ order, photos, rawFiles, parts }) {
   const root = safeName(`${order.code} ${order.title}`);
+  const wantOriginal = parts.original ?? true;
+  const wantEnhanced = parts.enhanced ?? true;
   const used = new Set();
   const unique = (p) => {
     let name = p;
@@ -100,20 +112,30 @@ export function planDownload({ order, photos, rawFiles, parts }) {
 
   const items = []; // { photo, side, paths[] } or { raw, path }
   for (const photo of photos) {
-    const dirs = [];
-    if (parts.scanned.has(photo.folder)) dirs.push(`Enhanced/${safeName(photo.folder)}`);
-    for (const f of photo.customFolders) if (parts.custom.has(f)) dirs.push(`My custom folders/${safeName(f)}`);
-    if (!dirs.length) continue;
-    items.push({ photo, side: 'front', paths: dirs.map((d) => unique(`${root}/${d}/${downloadName(photo)}`)) });
-    if (photo.back) {
-      items.push({ photo, side: 'back', paths: dirs.map((d) => unique(`${root}/${d}/${downloadName(photo, 'back')}`)) });
+    const original = [];
+    const enhanced = [];
+    if (parts.scanned.has(photo.folder)) {
+      if (wantOriginal) original.push(`Original/${safeName(photo.folder)}`);
+      if (wantEnhanced && photo.enhanced) enhanced.push(`Enhanced/${safeName(photo.folder)}`);
+    }
+    for (const f of photo.customFolders) {
+      if (parts.custom.has(f)) (photo.enhanced ? enhanced : original).push(`My custom folders/${safeName(f)}`);
+    }
+    const front = (side, dirs) => {
+      if (dirs.length) items.push({ photo, side, paths: dirs.map((d) => unique(`${root}/${d}/${downloadName(photo, side)}`)) });
+    };
+    front('front', original);
+    front('enhanced', enhanced);
+    const backDirs = [...original, ...enhanced];
+    if (photo.back && backDirs.length) {
+      items.push({ photo, side: 'back', paths: backDirs.map((d) => unique(`${root}/${d}/${downloadName(photo, 'back')}`)) });
     }
   }
   if (parts.raw) {
     for (const r of rawFiles) {
-      // Album 1/raw/scan001.tif -> Raw scans/Album 1/scan001.tif
+      // Album 1/raw/scan001.tif -> Raw/Album 1/scan001.tif
       const segments = r.path.split('/').filter((s) => !/^raw$/i.test(s)).map(safeName);
-      items.push({ raw: r, path: unique(`${root}/Raw scans/${segments.join('/')}`) });
+      items.push({ raw: r, path: unique(`${root}/Raw/${segments.join('/')}`) });
     }
   }
   return { root, items };
@@ -123,7 +145,7 @@ export function planDownload({ order, photos, rawFiles, parts }) {
 // which adds only a little).
 export function itemBytes(item) {
   if (item.raw) return item.raw.bytes || 0;
-  const bytes = item.side === 'back' ? item.photo.back?.bytes : item.photo.bytes;
+  const bytes = sourceOf(item.photo, item.side)?.bytes;
   return (bytes || 0) * item.paths.length;
 }
 
@@ -138,8 +160,8 @@ export function splitPlan(plan, maxBytes = PART_BYTES) {
   let current = null;
   for (let i = 0; i < plan.items.length; i++) {
     const item = plan.items[i];
-    // A back always rides with the front before it.
-    const joinsFront = item.side === 'back' && plan.items[i - 1]?.photo === item.photo;
+    // A back and an enhanced version always ride with the front before them.
+    const joinsFront = item.photo && item.side !== 'front' && plan.items[i - 1]?.photo === item.photo;
     const size = itemBytes(item);
     if (!current || (!joinsFront && current.bytes > 0 && current.bytes + size > maxBytes)) {
       current = { items: [], bytes: 0, files: 0 };
@@ -170,12 +192,13 @@ async function fetchToFile(storage, key, file, { tries = 4, log = console.error 
 // Copies one side of a photo into `dir` with the customer's details and turn
 // written in. Returns the file's path.
 async function preparedFile({ storage, photo, side, dir, log }) {
-  const source = side === 'back' ? photo.back : photo;
+  const source = sourceOf(photo, side);
+  const rotation = rotationOf(photo, side);
   const file = path.join(dir, `${crypto.randomBytes(8).toString('hex')}${path.extname(source.filename).toLowerCase()}`);
   await fetchToFile(storage, source.enhanced_key, file, { log });
   try {
     const current = await tool().read(file, ['-Orientation#']);
-    const orientation = source.rotation ? orientationAfterTurn(current.Orientation, source.rotation) : undefined;
+    const orientation = rotation ? orientationAfterTurn(current.Orientation, rotation) : undefined;
     const tags = tagsFor(photo, { orientation });
     if (Object.keys(tags).length) await tool().write(file, tags, { writeArgs: ['-overwrite_original', '-m'] });
   } catch (err) {

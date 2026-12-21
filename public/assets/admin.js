@@ -175,6 +175,7 @@ function renderOrder(o) {
   const stats = [
     plural(o.photos, 'photo', 'photos'),
     o.backs ? `${o.backs.toLocaleString()} with backs` : '',
+    o.enhanced ? `${o.enhanced.toLocaleString()} enhanced` : '',
     plural(o.rawFiles, 'raw file', 'raw files'),
     fmtBytes(o.bytes),
     plural(o.customFolders, 'custom folder', 'custom folders'),
@@ -365,11 +366,12 @@ if ($('orders')) {
         return setDate(code, addDays(from, S.data.galleryDays || 90));
       }
       case 'no-end': return setDate(code, null);
-      case 'up-open': u.up = { phase: 'pick', items: [], raw: true }; break;
+      case 'up-open': u.up = { phase: 'pick', items: [], raw: true, enhanced: true }; break;
       case 'up-raw': u.up.raw = !u.up.raw; break;
+      case 'up-enhanced': u.up.enhanced = !u.up.enhanced; break;
       case 'up-close': if (u.up?.phase !== 'sending' && u.up?.phase !== 'processing') u.up = null; break;
-      case 'up-again': u.up = { phase: 'pick', items: [], raw: u.up?.raw ?? true }; break;
-      case 'up-remove': u.up.items = u.up.items.filter((i) => i.path.split('/')[0] !== t.dataset.folder); break;
+      case 'up-again': u.up = { phase: 'pick', items: [], raw: u.up?.raw ?? true, enhanced: u.up?.enhanced ?? true }; break;
+      case 'up-remove': u.up.items = u.up.items.filter((i) => classify(i.path).album !== t.dataset.folder); break;
       case 'up-start': return startUpload(code);
       case 'new-open': S.newOpen = true; S.newResult = null; S.newErr = ''; renderNew(); document.querySelector('[data-new="code"]')?.focus(); return;
       case 'new-close': S.newOpen = false; S.newResult = null; renderNew(); return;
@@ -396,16 +398,21 @@ function alertBackup(message) {
 const SKIP_FILE = /^(\.|thumbs\.db$|desktop\.ini$|gallery-access\.txt$)/i;
 const IMAGE = /\.(jpe?g|png|tiff?)$/i;
 const PARALLEL = 3;
+const RAW_DIR = /^raw$/i;
+const VERSION_DIR = /^(originals?|enhanced)$/i;
 
 // A chosen folder whose own files aren't photos (only album folders inside)
-// is the order folder: its albums become the scanned folders.
+// is the order folder: its albums become the scanned folders. An album
+// folder may hold only its Original and Enhanced folders, with the photos
+// inside them; that still makes it an album.
 function normalize(items) {
   const tops = new Map();
   for (const it of items) {
     const parts = it.path.split('/');
     const top = parts[0];
     if (!tops.has(top)) tops.set(top, { direct: false });
-    if (parts.length === 2 && IMAGE.test(parts[1])) tops.get(top).direct = true;
+    const albumFile = parts.length === 2 || (parts.length === 3 && VERSION_DIR.test(parts[1]));
+    if (albumFile && IMAGE.test(parts[parts.length - 1])) tops.get(top).direct = true;
   }
   return items
     .map((it) => {
@@ -417,7 +424,7 @@ function normalize(items) {
 }
 
 function addFiles(code, items) {
-  const up = (ui(code).up ||= { phase: 'pick', items: [], raw: true });
+  const up = (ui(code).up ||= { phase: 'pick', items: [], raw: true, enhanced: true });
   const seen = new Set(up.items.map((i) => i.path));
   for (const it of normalize(items)) {
     if (seen.has(it.path)) continue;
@@ -455,23 +462,46 @@ async function filesFromDrop(dataTransfer) {
   return out;
 }
 
+// Which version a file is, and the album it belongs to, the way the upload
+// tool sees it: anything in a Raw folder is raw; a photo in an Enhanced
+// folder is enhanced; everything else is an original. Original and Enhanced
+// folders belong to the album around them (Album 1/Enhanced/x.jpg and
+// Enhanced/Album 1/x.jpg are both Album 1's).
+function classify(p) {
+  let kind = null;
+  const album = [];
+  for (const d of p.split('/').slice(0, -1)) {
+    if (kind === 'raw') continue;
+    if (RAW_DIR.test(d)) kind = 'raw';
+    else if (kind) album.push(d); // Enhanced/Album 1
+    else if (/^enhanced$/i.test(d)) kind = 'enhanced';
+    else if (VERSION_DIR.test(d)) kind = 'original';
+    else album.push(d);
+  }
+  return { kind: kind || 'original', album: album.join(' - ') || '(order folder)' };
+}
+
 function folderSummary(up) {
   const m = new Map();
   for (const it of up.items) {
-    const name = it.path.split('/')[0];
-    const f = m.get(name) || { name, photos: 0, backs: 0, raw: 0, bytes: 0 };
-    if (isRaw(it.path)) f.raw++;
-    else if (/_b\.[a-z]+$/i.test(it.path) && IMAGE.test(it.path)) f.backs++;
-    else if (IMAGE.test(it.path)) f.photos++;
+    const { kind, album: name } = classify(it.path);
+    const f = m.get(name) || { name, photos: 0, backs: 0, enhanced: 0, raw: 0, bytes: 0 };
+    if (kind === 'raw') f.raw++;
+    else if (!IMAGE.test(it.path)) continue;
+    else if (kind === 'enhanced') f.enhanced++;
+    else if (/_b\.[a-z]+$/i.test(it.path)) f.backs++;
+    else f.photos++;
     f.bytes += it.file.size;
     m.set(name, f);
   }
   return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
 }
 
-// Files inside a folder called "raw" (below the album folder).
-const isRaw = (p) => p.split('/').slice(1, -1).some((s) => /^raw$/i.test(s));
-const toSend = (up) => (up.raw ? up.items : up.items.filter((i) => !isRaw(i.path)));
+const toSend = (up) =>
+  up.items.filter((i) => {
+    const { kind } = classify(i.path);
+    return (kind !== 'raw' || up.raw) && (kind !== 'enhanced' || up.enhanced);
+  });
 
 function renderUpload(o, u) {
   const up = u.up;
@@ -481,26 +511,32 @@ function renderUpload(o, u) {
     const folders = folderSummary(up);
     const total = toSend(up).reduce((n, i) => n + i.file.size, 0);
     const anyRaw = folders.some((f) => f.raw);
+    const anyEnhanced = folders.some((f) => f.enhanced);
     return `<section class="upload" aria-label="Upload folders">
         <div class="dropzone" data-drop="${code}">
           <p><strong>Drag album folders here</strong>, or</p>
           <label class="btn-plain">Choose a folder<input type="file" data-pick="${code}" webkitdirectory multiple hidden></label>
-          <p class="hint">Each album folder becomes a scanned folder. Its <em>raw</em> folder and <em>_b</em> backs are handled like the upload tool. Anything already uploaded is skipped.</p>
+          <p class="hint">Each album folder becomes a scanned folder. Its photos are the <strong>originals</strong> (they can also sit in an <em>Original</em> folder inside it). Put enhanced copies, with the same names, in an <em>Enhanced</em> folder, and camera or other raw files in a <em>Raw</em> folder. Backs end in <em>_b</em>. Anything already uploaded is skipped.</p>
         </div>
         ${up.note ? `<p class="error">${esc(up.note)}</p>` : ''}
         ${
           folders.length
             ? `<ul class="up-list">${folders
                 .map(
-                  (f) => `<li><span class="name">${esc(f.name)}</span><span class="n">${plural(f.photos, 'photo', 'photos')}${f.backs ? ` · ${plural(f.backs, 'back', 'backs')}` : ''}${f.raw ? ` · ${plural(f.raw, 'raw file', 'raw files')}` : ''} · ${fmtBytes(f.bytes)}</span>
+                  (f) => `<li><span class="name">${esc(f.name)}</span><span class="n">${plural(f.photos, 'original', 'originals')}${f.backs ? ` · ${plural(f.backs, 'back', 'backs')}` : ''}${f.enhanced ? ` · ${f.enhanced.toLocaleString()} enhanced` : ''}${f.raw ? ` · ${plural(f.raw, 'raw file', 'raw files')}` : ''} · ${fmtBytes(f.bytes)}</span>
                     <button type="button" class="btn-plain" data-act="up-remove" data-code="${code}" data-folder="${esc(f.name)}">Remove</button></li>`
                 )
                 .join('')}</ul>`
             : ''
         }
         ${
+          anyEnhanced
+            ? `<label class="check"><input type="checkbox" data-act="up-enhanced" data-code="${code}"${up.enhanced ? ' checked' : ''}> Include enhanced photos <span class="hint">${up.enhanced ? '' : '(the Enhanced folders will be left out; enhanced photos already uploaded stay)'}</span></label>`
+            : ''
+        }
+        ${
           anyRaw
-            ? `<label class="check"><input type="checkbox" data-act="up-raw" data-code="${code}"${up.raw ? ' checked' : ''}> Include raw scans <span class="hint">${up.raw ? '' : '(the raw folders will be left out)'}</span></label>`
+            ? `<label class="check"><input type="checkbox" data-act="up-raw" data-code="${code}"${up.raw ? ' checked' : ''}> Include raw files <span class="hint">${up.raw ? '' : '(the Raw folders will be left out)'}</span></label>`
             : ''
         }
         <div class="actions">
@@ -519,7 +555,7 @@ function renderUpload(o, u) {
     const p = s?.progress;
     pct = p ? (p.done / Math.max(1, p.total)) * 100 : 0;
     line = p
-      ? `${p.phase === 'raw' ? 'Saving raw scans' : 'Making thumbnails and saving photos'}: ${p.done.toLocaleString()} of ${p.total.toLocaleString()}. You can close this page; it carries on.`
+      ? `${p.phase === 'raw' ? 'Saving raw files' : 'Making thumbnails and saving photos'}: ${p.done.toLocaleString()} of ${p.total.toLocaleString()}. You can close this page; it carries on.`
       : 'Getting started…';
   } else {
     pct = 100;
@@ -573,7 +609,7 @@ async function startUpload(code) {
       }
     };
     await Promise.all(Array.from({ length: PARALLEL }, worker));
-    up.status = await api('POST', path('/finish'));
+    up.status = await api('POST', path('/finish'), { skipEnhanced: !up.enhanced });
     up.phase = 'processing';
     render();
     while (up.phase === 'processing') {

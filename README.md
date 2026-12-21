@@ -11,19 +11,27 @@ Live address: **https://gallery.familypreserves.ca**
 ```
 Your PC                         Kamatera server                    Cloudflare R2
 ───────                         ───────────────                    ─────────────
-Orders\FP-1042 Martin\   ──►    gallery app (Node, run by NSSM)    enhanced photos (+ backs)
-  Album 1\ …                    behind Caddy (HTTPS)               raw scans, as they are
-  Album 1\raw\ …               SQLite database: orders, folders,  screen-size copies
+Orders\FP-1042 Martin\   ──►    gallery app (Node, run by NSSM)    original + enhanced photos
+  Album 1\ …                    behind Caddy (HTTPS)               (+ backs), raw files as they are
+  Album 1\Enhanced\ …          SQLite database: orders, folders,  screen-size copies
+  Album 1\Raw\ …
 upload tool (npm run upload)    details, access codes              thumbnails
 ```
 
 - **Your PC**: one folder per order, one subfolder per album, box or carousel.
-  The photos in each subfolder are the enhanced (colour-corrected) versions;
-  `scan001_b.jpg` is the back of `scan001.jpg` (or of `scan001_a.jpg`). Raw scans sit in a `raw`
-  folder. The upload tool makes thumbnails, uploads everything and creates the
-  gallery. Each subfolder becomes one of the customer's *scanned folders*.
-- **Customers see and sort the enhanced versions**, with the back beside the
-  front. Raw scans are uploaded exactly as they are, only for the download.
+  Each photo can come in three versions: the **original** (as scanned or
+  delivered) in the album folder, an **enhanced** (colour-corrected) copy with
+  the same name in its `Enhanced` folder, and **raw** files (camera ARWs, big
+  TIFFs) in its `Raw` folder. Slides usually have original + raw, loose
+  photos original + enhanced. `scan001_b.jpg` is the back of `scan001.jpg`
+  (or of `scan001_a.jpg`). The upload tool makes thumbnails, uploads
+  everything and creates the gallery. Each subfolder becomes one of the
+  customer's *scanned folders*.
+- **Customers see and sort the photos**, with the back beside the front. When
+  the gallery has enhanced versions, an **Enhanced | Original** switch above
+  the photos flips every photo (grid, photo view and filmstrip; remembered on
+  their device), and the big photo is labelled with the version it shows.
+  Raw files are uploaded exactly as they are, only for the download.
 - **The server** holds the database and hands out short-lived links to photos.
 - **Cloudflare R2** stores the photos. Customers load them straight from R2, so
   viewing and downloading don't use the server's bandwidth.
@@ -47,6 +55,8 @@ npm run upload -- "C:\Orders\FP-1042 Martin" --order FP-1042 --title "The Martin
   `gallery-access.txt` inside the order folder. Give these to the customer.
 - Add `--no-raw` to leave out the raw folders, for example to get the
   gallery up quickly. Run it again later without `--no-raw` to add them.
+  `--no-enhanced` does the same for the Enhanced folders (enhanced photos
+  already uploaded stay in the gallery).
 - If the upload stops (internet drop, PC sleeps), run the same command again.
   Anything already uploaded is skipped.
 - Added more scans later? Put them in the folder and run it again.
@@ -54,14 +64,20 @@ npm run upload -- "C:\Orders\FP-1042 Martin" --order FP-1042 --title "The Martin
 
   ```
   FP-1042 Martin\
-    Album 1\scan001.jpg        enhanced photo (.jpg, .png, .tif)
-    Album 1\scan001_b.jpg      the back of scan001 (or scan001_a), shown beside it
-    Album 1\raw\…              raw scans: any files, uploaded untouched
+    Album 1\scan001.jpg            original photo (.jpg, .png, .tif)
+    Album 1\scan001_b.jpg          the back of scan001 (or scan001_a), shown beside it
+    Album 1\Enhanced\scan001.jpg   enhanced version of scan001 (optional)
+    Album 1\Raw\…                  raw files: any files, uploaded untouched (optional)
   ```
 
-  A `raw` folder can also sit once in the order folder instead of in each
-  album. The tool warns about a `_b` file with no matching front (it is
-  uploaded as its own photo).
+  The originals can also sit in an `Original` folder inside the album. The
+  `Original`, `Enhanced` and `Raw` folders can instead sit once in the order
+  folder with the album folders inside them (`Enhanced\Album 1\scan001.jpg`).
+  Folder names are not case sensitive. The tool warns about a `_b` file with
+  no matching front (it is uploaded as its own photo) and about an enhanced
+  photo with no original of the same name (it is left out). Uploading an
+  album again after its `Enhanced` folder is gone removes those enhanced
+  versions from the gallery.
 - Photos sitting directly in the order folder go into "Other photos" (or
   "Photos" when there are no album folders).
 
@@ -75,15 +91,16 @@ from the server's `.env` (the browser stays signed in for 12 hours). **New
 gallery** makes a gallery and shows its link and access code. For each
 gallery you can:
 
-- see its photos, backs, raw files, size, custom folders, and how many photos
+- see its photos, backs, enhanced versions, raw files, size, custom folders, and how many photos
   the customer marked **Restore**;
 - open it, copy its link, or give it a **new access code** (the old one stops
   working);
 - **upload folders**: drag album folders onto the gallery (or press *Choose a
-  folder*), a few at a time or all at once. Each album's `raw` folder and `_b`
-  backs are handled exactly like the upload tool, and anything already
-  uploaded is skipped. Untick **Include raw scans** to leave the raw folders
-  out. Keep the page open while files are sending; once it
+  folder*), a few at a time or all at once. Each album's `Enhanced` and `Raw`
+  folders and `_b` backs are handled exactly like the upload tool (the list
+  shows originals, backs, enhanced and raw files per album), and anything
+  already uploaded is skipped. Untick **Include enhanced photos** or
+  **Include raw files** to leave those folders out. Keep the page open while files are sending; once it
   says "Making thumbnails", the server carries on by itself. The server needs
   free disk space for the folders being sent (they're deleted afterwards).
   For very large orders the upload tool is still quicker;
@@ -140,11 +157,13 @@ the upload tool, and sign in as a customer.
 3. **Done:** changes are kept on the customer's device until the server has
    them, so closing the tab, losing signal or a flat battery loses nothing;
    they are sent on the next visit. Undo button (and Ctrl+Z) for recent edits.
-4. **Done:** zip downloads. The customer ticks scanned folders, custom folders
-   and the raw scans. The zip is built while it downloads (no waiting, any
-   size). Enhanced photos and their copies get the details written in with
+4. **Done:** zip downloads. The customer ticks versions (Enhanced, Original),
+   scanned folders, custom folders and the raw files. The zip has
+   `Original\`, `Enhanced\`, `My custom folders\` and `Raw\` inside; custom
+   folders hold the enhanced version when a photo has one. The zip is built while it downloads (no waiting, any
+   size). Original and enhanced photos and their copies get the details written in with
    ExifTool (year as the date taken, caption, place, event, people, folder
-   names as tags) and their turn applied; raw scans are never touched.
+   names as tags) and their turn applied; raw files are never touched.
    ExifTool comes with `npm install`; nothing extra to install on the server.
    Downloads over about 2 GB (`ZIP_PART_MB`) come as numbered parts, one
    button each, so a dropped connection only costs one part and every zip
