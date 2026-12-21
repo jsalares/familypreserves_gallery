@@ -893,9 +893,20 @@ test('photos can have an original and an enhanced version; customers get either'
         { op: 'folder.create', name: 'Best' },
         { op: 'photo.folder', photoId: p1.id, name: 'Best', on: true },
         { op: 'photo.folder', photoId: byName['Slides/DSC0005.jpg'].id, name: 'Best', on: true },
+        // Added while looking at the original: the copy is the original.
+        { op: 'photo.folder', photoId: byName['Box 1/Photo_0002.jpg'].id, name: 'Best', on: true, version: 'original' },
       ],
     }),
   });
+  const bad = await fetch(`${base}/api/g/${slug}/changes`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: ck },
+    body: JSON.stringify({ changes: [{ op: 'photo.folder', photoId: p1.id, name: 'Best', on: true, version: 'sepia' }] }),
+  });
+  assert.equal((await bad.json()).results[0].ok, false);
+  const reloaded = await load();
+  assert.deepEqual(reloaded.photos.find((p) => p.filename === 'Photo_0002.jpg').copyVersions, { Best: 'original' });
+  assert.deepEqual(reloaded.photos.find((p) => p.id === p1.id).copyVersions, {});
   const zipOf = async (qs) => {
     const res = await fetch(`${base}/api/g/${slug}/download?${qs}`, { headers: { cookie: ck } });
     assert.equal(res.status, 200);
@@ -909,12 +920,20 @@ test('photos can have an original and an enhanced version; customers get either'
     'FP-8800 Diaz/My custom folders/Best/DSC0005.jpg',
     'FP-8800 Diaz/My custom folders/Best/Photo_0001.jpg',
     'FP-8800 Diaz/My custom folders/Best/Photo_0001_b.jpg',
+    'FP-8800 Diaz/My custom folders/Best/Photo_0002.jpg',
     'FP-8800 Diaz/Original/Box 1/Photo_0001.jpg',
     'FP-8800 Diaz/Original/Box 1/Photo_0001_b.jpg',
     'FP-8800 Diaz/Original/Box 1/Photo_0002.jpg',
     'FP-8800 Diaz/Original/Slides/DSC0005.jpg',
     'FP-8800 Diaz/Raw/Slides/DSC0005.ARW',
   ]);
+  // Copies are of the version they were added as: Photo_0002 (original) and
+  // Photo_0001 (added by an older page, so enhanced).
+  const res2 = await fetch(`${base}/api/g/${slug}/download?original=0&enhanced=0&custom=Best`, { headers: { cookie: ck } });
+  const best = await unzip(Buffer.from(await res2.arrayBuffer()));
+  const mean = async (buf) => (await sharp(buf).stats()).channels[0].mean;
+  assert.ok(Math.abs((await mean(best.get('FP-8800 Diaz/My custom folders/Best/Photo_0002.jpg'))) - 0x77) < 6);
+  assert.ok(Math.abs((await mean(best.get('FP-8800 Diaz/My custom folders/Best/Photo_0001.jpg'))) - 0xaa) < 6);
   const enhancedOnly = await zipOf('original=0&enhanced=1&scanned=Box%201&scanned=Slides');
   assert.deepEqual(enhancedOnly, [
     'FP-8800 Diaz/Enhanced/Box 1/Photo_0001.jpg',

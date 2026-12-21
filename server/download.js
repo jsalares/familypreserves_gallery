@@ -93,7 +93,8 @@ export function downloadName(photo, side = 'front') {
 // What to put in the zip for the parts the customer ticked.
 //   parts: { raw, original, enhanced: bool, scanned: Set<name>, custom: Set<name> }
 // original and enhanced pick the versions of the scanned folders (both when
-// left out). Custom folders hold the enhanced version when a photo has one.
+// left out). A custom-folder copy is of the version the customer added
+// (photo.copyVersions); older copies are of the enhanced one when there is one.
 // A photo's back goes along with each copy of its front.
 export function planDownload({ order, photos, rawFiles, parts }) {
   const root = safeName(`${order.code} ${order.title}`);
@@ -119,7 +120,9 @@ export function planDownload({ order, photos, rawFiles, parts }) {
       if (wantEnhanced && photo.enhanced) enhanced.push(`Enhanced/${safeName(photo.folder)}`);
     }
     for (const f of photo.customFolders) {
-      if (parts.custom.has(f)) (photo.enhanced ? enhanced : original).push(`My custom folders/${safeName(f)}`);
+      if (!parts.custom.has(f)) continue;
+      const v = photo.copyVersions?.[f] ?? (photo.enhanced ? 'enhanced' : 'original');
+      (v === 'enhanced' && photo.enhanced ? enhanced : original).push(`My custom folders/${safeName(f)}`);
     }
     const front = (side, dirs) => {
       if (dirs.length) items.push({ photo, side, paths: dirs.map((d) => unique(`${root}/${d}/${downloadName(photo, side)}`)) });

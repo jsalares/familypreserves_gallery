@@ -31,6 +31,9 @@ upload tool (npm run upload)    details, access codes              thumbnails
   the gallery has enhanced versions, an **Enhanced | Original** switch above
   the photos flips every photo (grid, photo view and filmstrip; remembered on
   their device), and the big photo is labelled with the version it shows.
+  A copy put in a custom folder is of the version on screen at the time, so
+  one custom folder can mix originals and enhanced photos; inside a custom
+  folder each copy shows its own version.
   Raw files are uploaded exactly as they are, only for the download.
 - **The server** holds the database and hands out short-lived links to photos.
 - **Cloudflare R2** stores the photos. Customers load them straight from R2, so
@@ -159,8 +162,8 @@ the upload tool, and sign in as a customer.
    they are sent on the next visit. Undo button (and Ctrl+Z) for recent edits.
 4. **Done:** zip downloads. The customer ticks versions (Enhanced, Original),
    scanned folders, custom folders and the raw files. The zip has
-   `Original\`, `Enhanced\`, `My custom folders\` and `Raw\` inside; custom
-   folders hold the enhanced version when a photo has one. The zip is built while it downloads (no waiting, any
+   `Original\`, `Enhanced\`, `My custom folders\` and `Raw\` inside; each
+   custom-folder copy is the version the customer added. The zip is built while it downloads (no waiting, any
    size). Original and enhanced photos and their copies get the details written in with
    ExifTool (year as the date taken, caption, place, event, people, folder
    names as tags) and their turn applied; raw files are never touched.

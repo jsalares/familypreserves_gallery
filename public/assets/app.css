@@ -181,6 +181,8 @@ a { color: var(--green-700); }
 .segmented.versions button[aria-pressed="true"] { background: var(--brown); }
 /* Which version the big photo shows, when the gallery has both. */
 .version-tag { display: inline-block; margin: 0 0 8px; padding: 3px 10px; border-radius: 12px; font-size: 13px; font-weight: 700; background: var(--tan); color: var(--green-900); }
+.copy-version { font-weight: 400; opacity: 0.75; }
+.box small.copy-version { display: block; font-size: 12px; line-height: 1.2; }
 .version-tag.is-enhanced { background: var(--brown); color: var(--cream); }
 .sort { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
 .sort select { height: 40px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--white); font-size: 14px; }

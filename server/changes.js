@@ -30,7 +30,11 @@ export function createChangeHandler(db) {
     folderCount: db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS last FROM custom_folders WHERE order_id = ?'),
     insertFolder: db.prepare('INSERT INTO custom_folders (order_id, name, position) VALUES (?, ?, ?)'),
     deleteFolder: db.prepare('DELETE FROM custom_folders WHERE order_id = ? AND name = ?'),
-    link: db.prepare('INSERT OR IGNORE INTO photo_custom_folders (photo_id, folder_id) VALUES (?, ?)'),
+    // A change without a version (sent by an older page) keeps the copy's version.
+    link: db.prepare(`
+      INSERT INTO photo_custom_folders (photo_id, folder_id, version) VALUES (?, ?, ?)
+      ON CONFLICT (photo_id, folder_id) DO UPDATE SET version = COALESCE(excluded.version, version)
+    `),
     unlink: db.prepare('DELETE FROM photo_custom_folders WHERE photo_id = ? AND folder_id = ?'),
     person: db.prepare('SELECT id FROM people WHERE order_id = ? AND name = ?'),
     insertPerson: db.prepare('INSERT INTO people (order_id, name) VALUES (?, ?)'),
@@ -77,7 +81,9 @@ export function createChangeHandler(db) {
       case 'photo.folder': {
         const photoId = needPhoto(orderId, c.photoId);
         if (c.on) {
-          st.link.run(photoId, ensureFolder(orderId, c.name));
+          // Which version the copy is of: the one on screen when it was added.
+          if (c.version != null && !['original', 'enhanced'].includes(c.version)) throw new ChangeError('Unknown photo version.');
+          st.link.run(photoId, ensureFolder(orderId, c.name), c.version ?? null);
         } else {
           const f = st.folder.get(orderId, cleanName(c.name, 'Folder'));
           if (f) st.unlink.run(photoId, f.id);
@@ -148,7 +154,7 @@ export function loadOrganizing(db, orderId) {
   const people = db.prepare('SELECT id, name FROM people WHERE order_id = ? ORDER BY name COLLATE NOCASE').all(orderId);
   const folderLinks = db
     .prepare(
-      `SELECT l.photo_id, f.name FROM photo_custom_folders l
+      `SELECT l.photo_id, f.name, l.version FROM photo_custom_folders l
        JOIN custom_folders f ON f.id = l.folder_id WHERE f.order_id = ? ORDER BY f.position, f.id`
     )
     .all(orderId);
@@ -166,8 +172,16 @@ export function loadOrganizing(db, orderId) {
     }
     return m;
   };
+  // Photo id -> { folder name: 'original' | 'enhanced' } for copies that say.
+  const copyVersions = new Map();
+  for (const r of folderLinks) {
+    if (!r.version) continue;
+    if (!copyVersions.has(r.photo_id)) copyVersions.set(r.photo_id, {});
+    copyVersions.get(r.photo_id)[r.name] = r.version;
+  }
   return {
     customFolders: customFolders.map((f) => f.name),
+    copyVersions,
     people: people.map((p) => p.name),
     foldersByPhoto: group(folderLinks),
     peopleByPhoto: group(personLinks),

@@ -655,6 +655,7 @@ export function createApp(config) {
             }
           : null,
         customFolders: org.foldersByPhoto.get(p.id) || [],
+        copyVersions: org.copyVersions.get(p.id) || {},
         people: org.peopleByPhoto.get(p.id) || [],
         year: p.year || '',
         place: p.place || '',
@@ -690,6 +691,7 @@ export function createApp(config) {
       ...p,
       folder: p.source_folder,
       customFolders: org.foldersByPhoto.get(p.id) || [],
+      copyVersions: org.copyVersions.get(p.id) || {},
       people: org.peopleByPhoto.get(p.id) || [],
       back: p.back_enhanced_key
         ? { filename: p.back_filename, enhanced_key: p.back_enhanced_key, rotation: p.back_rotation, bytes: p.back_bytes }

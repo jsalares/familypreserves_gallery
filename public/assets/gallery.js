@@ -68,7 +68,15 @@ const inFolder = (p, name) => p.customFolders.includes(name);
 // Photos without an enhanced version always show the original.
 const versionKey = `fpg-version:${slug}`;
 const hasVersions = () => S.enhanced.files > 0;
-const showsEnhanced = (p) => Boolean(p.enhanced) && S.version === 'enhanced';
+// A custom-folder copy is of the version that was on screen when it was
+// added; copies from before that are of the enhanced one.
+const copyVersion = (p, name) => p.copyVersions?.[name] || (p.enhanced ? 'enhanced' : 'original');
+// Inside a custom folder each copy shows its own version; elsewhere the switch decides.
+const showsEnhanced = (p) =>
+  Boolean(p.enhanced) && (S.view.kind === 'folder' && inFolder(p, S.view.name) ? copyVersion(p, S.view.name) === 'enhanced' : S.version === 'enhanced');
+const inCopyView = () => S.view.kind === 'folder';
+// Beside a ticked folder: which version its copy is, when there's a choice.
+const copyTag = (p, name) => (p.enhanced ? `<span class="copy-version"> · ${copyVersion(p, name) === 'enhanced' ? 'enhanced' : 'original'}</span>` : '');
 const thumbOf = (p) => (showsEnhanced(p) ? p.enhanced.thumb : p.thumb);
 const screenOf = (p) => (showsEnhanced(p) ? p.enhanced.screen : p.screen);
 function setVersion(v) {
@@ -265,6 +273,7 @@ function applyLocal(c) {
         if (!photo.customFolders.includes(c.name)) {
           photo.customFolders = S.custom.filter((f) => f === c.name || photo.customFolders.includes(f));
         }
+        if (c.version) photo.copyVersions = { ...photo.copyVersions, [c.name]: c.version };
       } else {
         photo.customFolders = photo.customFolders.filter((f) => f !== c.name);
       }
@@ -308,7 +317,7 @@ function inverseOf(c) {
       if (!photo) return [];
       return [
         ...(S.custom.includes(c.name) ? [] : [{ op: 'folder.delete', name: c.name }]),
-        { ...c, on: inFolder(photo, c.name) },
+        { ...c, on: inFolder(photo, c.name), ...(inFolder(photo, c.name) ? { version: copyVersion(photo, c.name) } : {}) },
       ].reverse();
     case 'photo.person':
       return photo ? [{ ...c, on: photo.people.includes(c.name) }] : [];
@@ -421,7 +430,10 @@ function toggleFolder(photo, name) {
     S.openId = photo.id;
     S.keepId = photo.id;
   }
-  act(on ? `copy to ${name}` : `remove from ${name}`, [{ op: 'photo.folder', photoId: photo.id, name, on }]);
+  // The copy is of the version on screen (original or enhanced).
+  const change = { op: 'photo.folder', photoId: photo.id, name, on };
+  if (on) change.version = showsEnhanced(photo) ? 'enhanced' : 'original';
+  act(on ? `copy to ${name}` : `remove from ${name}`, [change]);
 }
 
 function stepFrom(photo, dir) {
@@ -691,7 +703,13 @@ function renderStage(p) {
   // Which version is on screen, when the gallery has both.
   const tag = hasVersions()
     ? `<p class="version-tag${showsEnhanced(p) ? ' is-enhanced' : ''}">${
-        showsEnhanced(p) ? 'Enhanced' : p.enhanced ? 'Original, as scanned' : 'Original · this photo has no enhanced version'
+        inCopyView() && p.enhanced
+          ? `${showsEnhanced(p) ? 'Enhanced' : 'Original'} copy`
+          : showsEnhanced(p)
+            ? 'Enhanced'
+            : p.enhanced
+              ? 'Original, as scanned'
+              : 'Original · this photo has no enhanced version'
       }</p>`
     : '';
   const front = showsEnhanced(p) ? 'enhanced' : 'front';
@@ -737,12 +755,13 @@ function renderViewer(list) {
         ${removeFrom ? `<button type="button" class="remove-here" data-act="remove-here" data-id="${p.id}">${ICON.x} Remove from ${esc(removeFrom)}</button>` : ''}
         <section>
           <h3>Copy to custom folders</h3>
+          ${p.enhanced && !inCopyView() ? `<p class="note">Copies the <strong>${showsEnhanced(p) ? 'enhanced' : 'original'}</strong> version you're looking at.</p>` : ''}
           ${
             useDropdown(S.custom)
               ? `${folderPicker(p, 'viewer')}${
                   p.customFolders.length
                     ? `<div class="pills ticked">${p.customFolders
-                        .map((f) => `<button type="button" class="pill" data-act="toggle-folder" data-id="${p.id}" data-name="${esc(f)}" aria-pressed="true" aria-label="Take out of ${esc(f)}">${ICON.check(12)}${esc(f)} ${ICON.x}</button>`)
+                        .map((f) => `<button type="button" class="pill" data-act="toggle-folder" data-id="${p.id}" data-name="${esc(f)}" aria-pressed="true" aria-label="Take out of ${esc(f)}">${ICON.check(12)}${esc(f)}${copyTag(p, f)} ${ICON.x}</button>`)
                         .join('')}</div>`
                     : ''
                 }`
@@ -751,7 +770,7 @@ function renderViewer(list) {
                   .map((f) => {
                     const on = inFolder(p, f);
                     return `<button type="button" class="box" data-act="toggle-folder" data-id="${p.id}" data-name="${esc(f)}" aria-pressed="${on}">
-                      <span class="tick">${on ? ICON.check(12) : ''}</span><span class="label">${esc(f)}</span></button>`;
+                      <span class="tick">${on ? ICON.check(12) : ''}</span><span class="label">${esc(f)}${on && p.enhanced ? `<small class="copy-version">${copyVersion(p, f)}</small>` : ''}</span></button>`;
                   })
                   .join('')}</div>`
               : '<p class="note">Add a custom folder above to start sorting.</p>'
@@ -1075,7 +1094,7 @@ function renderMain() {
       <h2>${esc(viewTitle())} · ${list.length}</h2>
       <div class="toolbar-right">
         ${
-          hasVersions()
+          hasVersions() && !inCopyView()
             ? `<div class="segmented versions" role="group" aria-label="Which version to show">
           <button type="button" data-act="version-enhanced" aria-pressed="${S.version === 'enhanced'}">Enhanced</button>
           <button type="button" data-act="version-original" aria-pressed="${S.version === 'original'}">Original</button>

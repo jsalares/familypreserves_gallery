@@ -142,6 +142,12 @@ export const MIGRATIONS = [
     thumb_key   TEXT NOT NULL
   );
   `,
+  // 7: a custom-folder copy is of the version the customer was looking at
+  // when they added it ('original' or 'enhanced'). NULL (copies made before
+  // this) means the enhanced version when there is one.
+  `
+  ALTER TABLE photo_custom_folders ADD COLUMN version TEXT;
+  `,
 ];
 
 export function openDb(dataDir) {
